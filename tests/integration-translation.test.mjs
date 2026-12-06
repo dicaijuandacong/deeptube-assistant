@@ -74,6 +74,7 @@ function createContentScript({
   const shown = { segments: [], notes: [] };
   let quotaMode = null;   // null | 'once' | 'always'
   let quotaMessage = 'QUOTA_BYTES quota exceeded';
+  let capturedAsrDeps = null;
 
   /**
    * chrome.storage.local keeps JSON: objects come back with their keys SORTED
@@ -189,8 +190,11 @@ function createContentScript({
     immersive: { enabled: false, toggle: async () => false },
     // The ASR controller is not loaded here: `start` is the fake the test
     // supplies, `owner` answers null so the settle path has nothing to do.
+    // configure() captures the deps main.js hands the controller, so a test
+    // can drive onProgress/onMissing directly.
     asr: {
-      configure() {}, currentJob: () => null, stop() {}, cancel: async () => ({}),
+      configure(d) { capturedAsrDeps = d; },
+      currentJob: () => null, stop() {}, cancel: async () => ({}),
       owner: () => null,
       start: asrStart || (async () => ({ outcome: 'missing' })),
       resume: asrResume || (async () => ({ outcome: 'missing' })),
@@ -235,6 +239,8 @@ function createContentScript({
     statuses, toasts, translations, removed, storage, calls, rpcCalls, shown,
     send,
     statusTexts: () => statuses.map((s) => s.text),
+    /** The deps main.js gave the ASR controller (onProgress et al). */
+    asrDeps: () => capturedAsrDeps,
     /** A storage failure shaped like Chrome's; the message is selectable. */
     setQuota: (mode, message) => {
       quotaMode = mode;
@@ -852,6 +858,35 @@ describe('main.js restore of a partly translated result', { skip: HAS_REPAIR ? f
       () => app.removed.includes('dta:vid0000000A'),
       'the stale record is pruned so the next visit re-fetches'
     );
+  });
+
+  it('provisional subtitles stream in from partialSegments, then the final source replaces them', async () => {
+    // A chunked cloud job takes tens of seconds: the finished chunks are
+    // shown as they land instead of making the user wait for the merge.
+    const app = createContentScript({});
+    await waitForInit(app);
+    const deps = app.asrDeps();
+    assert.ok(deps?.onProgress, 'main.js registered an onProgress');
+
+    const first = [
+      { start: 0, end: 3, text: '先完成的分片一' },
+      { start: 3, end: 6, text: '先完成的分片二' },
+    ];
+    deps.onProgress({ status: 'transcribing', progress: 30, partialSegments: first });
+    assert.equal(app.shown.segments.at(-1).segs, first, 'the finished chunks reached the panel');
+
+    const renders = app.shown.segments.length;
+    deps.onProgress({ status: 'transcribing', progress: 31, partialSegments: first });
+    assert.equal(app.shown.segments.length, renders, 'an unchanged partial is not re-rendered');
+
+    const grown = [...first, { start: 6, end: 9, text: '新完成的分片三' }];
+    deps.onProgress({ status: 'transcribing', progress: 55, partialSegments: grown });
+    assert.equal(app.shown.segments.at(-1).segs, grown, 'a grown partial replaces the display');
+
+    await loadCaptions(app); // the final source arrives and sets sourceReady
+    const finalCount = app.shown.segments.length;
+    deps.onProgress({ status: 'transcribing', progress: 60, partialSegments: grown });
+    assert.equal(app.shown.segments.length, finalCount, 'partials are ignored once the source is final');
   });
 });
 

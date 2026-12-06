@@ -29,8 +29,27 @@ from http.server import BaseHTTPRequestHandler
 
 if __package__:  # imported as a package (tests)
     from . import asr_worker
+    from .asr_audio import merge_chunk_segments
 else:  # `python asr_service.py`: the script dir is on sys.path
     import asr_worker
+    from asr_audio import merge_chunk_segments
+
+
+def _partial_segments(record, status):
+    """Merged transcript of the chunks finished so far, or None.
+
+    While a chunked cloud job runs, its checkpoints already hold complete
+    segments for the finished ranges; merging them lets the client show
+    provisional subtitles seconds into a long transcription instead of only
+    at the end. A finished job has full ``segments`` and needs no partial.
+    """
+    if status == "done" or not record:
+        return None
+    chunks = record.get("chunks")
+    if not chunks:
+        return None
+    merged = merge_chunk_segments(chunks)
+    return merged or None
 
 #: The fields a client may read from a job. `provider` and `mode` say which
 #: engine REALLY produced the transcript: the extension labels the result
@@ -145,10 +164,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": False, "error": "not_found"}, 404)
             if job is None:
                 # unknown in memory but known on disk (service restarted)
-                return self._json({k: record.get(k) for k in JOB_FIELDS})
+                payload = {k: record.get(k) for k in JOB_FIELDS}
+                partial = _partial_segments(record, payload.get("status"))
+                if partial:
+                    payload["partialSegments"] = partial
+                return self._json(payload)
             payload = {k: job.get(k) for k in JOB_FIELDS}
             if record.get("status") == "cancelled":
                 payload["status"] = "cancelled"  # the durable status wins
+            partial = _partial_segments(record, payload.get("status"))
+            if partial:
+                payload["partialSegments"] = partial
             return self._json(payload)
         self._json({"ok": False, "error": "not_found"}, 404)
 

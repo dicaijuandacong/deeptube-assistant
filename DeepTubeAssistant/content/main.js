@@ -594,6 +594,7 @@ window.DTA = window.DTA || {};
   };
   /** The engine of the job that is running (for the failure message). */
   let lastAsrEngine = null;
+  let partialShownCount = 0;
 
   DTA.asr.configure({
     bg: (message) => DTA.bg(message),
@@ -608,6 +609,16 @@ window.DTA = window.DTA || {};
         `${poll.status === "transcribing" ? (engine.cloud ? "· 云端转写" : "· GPU 转写") : ""} ` +
         `${poll.progress || 0}% — ${poll.message || ""}`
       );
+      // Provisional subtitles: finished chunks are shown while the rest is
+      // still transcribing — a long video starts reading in seconds. The
+      // final pass replaces these with the re-segmented lines.
+      const partial = poll?.partialSegments;
+      if (!state.sourceReady && Array.isArray(partial) &&
+          partial.length > partialShownCount) {
+        partialShownCount = partial.length;
+        DTA.panel.setSegments(partial, null);
+        DTA.subs.attach(DTA.findVideoEl(), partial, null);
+      }
     },
     onMissing: () => {
       // The service does not know the persisted job any more: offer a fresh
@@ -1072,6 +1083,7 @@ window.DTA = window.DTA || {};
     // instead of leaving the page stuck on the "starting" message forever.
     let restartFresh = false;
     busy("asr", true, ctx);
+    partialShownCount = 0; // a fresh operation shows every partial from now on
     DTA.panel.setStatus("subs", opts.jobId ? "恢复本地转写任务…" : "提交本地转写任务…");
     try {
       // The controller owns the remote job; the cache marker is written

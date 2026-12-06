@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.0 - 2026-12-06
+
+- Provisional subtitles stream in: finished chunks are shown in the panel and overlay while the rest of a long cloud transcription is still running, instead of making the user wait for the final merge.
+- Faster audio fetch: one yt-dlp invocation now does metadata + download, and the smallest direct-HTTPS audio stream is preferred (25 min video: 22 MB -> 10 MB, download phase ~40% faster). HLS audio formats are excluded — they download fragment-by-fragment and are far slower.
+
 ## 0.11.4 - 2026-12-06
 
 - Cached transcripts from old pipeline versions (giant unpunctuated blocks) are now detected on restore, dropped inside the write lock, and re-fetched with the current pipeline — stale quality can no longer be served forever.

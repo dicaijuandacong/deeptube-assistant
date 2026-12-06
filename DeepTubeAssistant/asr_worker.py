@@ -19,7 +19,6 @@ import glob
 import json
 import os
 import queue
-import re
 import shutil
 import subprocess
 import sys
@@ -672,37 +671,25 @@ def _run(cmd, timeout=1800):
     return proc.returncode, proc.stdout, proc.stderr
 
 
-def _yt_info(url):
-    """Fetch video metadata JSON. Tries proxy first, then direct."""
-    attempts = []
-    if PROXY:
-        attempts.append(["--proxy", PROXY])
-    attempts.append([])  # direct
-    stdout = stderr = ""
-    for extra in attempts:
-        _code, stdout, stderr = _run(
-            ["yt-dlp", "--no-playlist", "-j", *extra, url], timeout=120
-        )
-        for line in reversed(stdout.strip().splitlines()):
-            if line.startswith("{"):
-                try:
-                    return json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-    raise RuntimeError(f"yt-dlp info failed: {(stderr or stdout)[-300:]}")
-
-
 def download_audio(url, job_dir):
-    """yt-dlp audio-only download. Returns (filepath, title, duration)."""
-    out_tpl = os.path.join(job_dir, "audio.%(ext)s")
-    info = _yt_info(url)
-    title = info.get("title") or ""
-    duration = float(info.get("duration") or 0)
+    """yt-dlp audio-only download. Returns (filepath, title, duration).
 
+    One invocation does metadata + download: ``--print-json`` emits the full
+    info JSON once the file lands, so no separate ``yt-dlp -j`` round-trip is
+    needed. The smallest DIRECT-HTTPS audio stream is preferred — every
+    consumer downstream resamples to 16 kHz mono ~24 kbps for ASR anyway, so
+    a ~50 kbps source loses nothing and downloads several times faster than
+    the 128 kbps "best" stream. Plain ``worstaudio`` is NOT used: it may pick
+    an HLS audio format, which downloads fragment-by-fragment and is far
+    slower than a slightly bigger direct file.
+    """
+    out_tpl = os.path.join(job_dir, "audio.%(ext)s")
+    selector = ("ba[protocol^=https][abr<=64]/ba[protocol^=https][abr<=96]"
+                "/ba[protocol^=https]/ba/best")
     err_tail = ""
     for attempt_proxy in ([PROXY] if PROXY else []) + [None]:
-        cmd = ["yt-dlp", "--no-playlist", "-f", "bestaudio/best",
-               "-o", out_tpl, "--no-part"]
+        cmd = ["yt-dlp", "--no-playlist", "-f", selector,
+               "--print-json", "-o", out_tpl, "--no-part"]
         if attempt_proxy:
             cmd += ["--proxy", attempt_proxy]
         cmd.append(url)
@@ -714,6 +701,15 @@ def download_audio(url, job_dir):
                 if f.startswith("audio.")
             ]
             if files:
+                title, duration = "", 0.0
+                try:
+                    info = json.loads(stdout.strip().splitlines()[-1])
+                    if isinstance(info, dict):
+                        title = info.get("title") or ""
+                        duration = float(info.get("duration") or 0)
+                except (ValueError, TypeError, IndexError):
+                    # metadata is best-effort; the audio file is what matters
+                    pass
                 return files[0], title, duration
         err_tail = (stderr or stdout)[-300:]
     raise RuntimeError(f"yt-dlp download failed: {err_tail}")
