@@ -1,0 +1,51 @@
+{
+  "manifest_version": 3,
+  "name": "DeepTube Assistant — AI 双语字幕与视频笔记",
+  "version": "0.9.1",
+  "description": "YouTube 双语字幕、点击跳转、AI 视频笔记。字幕本地获取，AI 走你自己的 OpenAI 兼容 API（默认 DeepSeek），无会员无订阅。",
+  "minimum_chrome_version": "111",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "*://www.youtube.com/*",
+    "https://api.deepseek.com/*",
+    "https://api.openai.com/*",
+    "https://api.moonshot.cn/*",
+    "https://api.siliconflow.cn/*",
+    "https://api.groq.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "sw.js"
+  },
+  "action": {
+    "default_title": "DeepTube 控制中心",
+    "default_popup": "popup/popup.html"
+  },
+  "options_page": "options/options.html",
+  "content_scripts": [
+    {
+      "matches": ["*://www.youtube.com/*"],
+      "js": ["page-world.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["*://www.youtube.com/*"],
+      "js": [
+        "content/cache.js",
+        "content/util.js",
+        "content/captions.js",
+        "content/panel.js",
+        "content/subtitles.js",
+        "content/notes-pipeline.js",
+        "content/notes.js",
+        "content/immersive.js",
+        "content/asr-controller.js",
+        "content/translation-core.js",
+        "content/main.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "icons": {}
+}

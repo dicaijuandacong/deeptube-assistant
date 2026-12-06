@@ -1,0 +1,32 @@
+# Local runtimes and dependencies
+runtime/
+node_modules/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*secret*
+*token*
+*credentials*
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Logs and temporary artifacts
+*.log
+work/
+temp/
+tmp/
+output/
+.playwright-cli/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

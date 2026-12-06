@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>DeepTube 控制中心</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body { width: 360px; margin: 0; padding: 16px; background: #111315; color: #eee;
+      font: 13px/1.45 "Segoe UI", "Microsoft YaHei", sans-serif; }
+    .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+    .brand { font-size: 16px; font-weight: 650; }
+    .brand small { display: block; color: #888; font-size: 11px; font-weight: 400; margin-top: 2px; }
+    .switch { position: relative; width: 42px; height: 24px; flex: none; }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider { position: absolute; inset: 0; border-radius: 99px; background: #41454a; cursor: pointer; }
+    .slider::after { content: ""; position: absolute; width: 18px; height: 18px; left: 3px; top: 3px;
+      border-radius: 50%; background: white; transition: .18s; }
+    input:checked + .slider { background: #d64b7d; }
+    input:checked + .slider::after { transform: translateX(18px); }
+    .card { background: #1c1f22; border: 1px solid #292d31; border-radius: 12px; padding: 12px; margin-bottom: 10px; }
+    label.field { display: block; color: #999; font-size: 11px; margin: 8px 0 4px; }
+    label.field:first-child { margin-top: 0; }
+    select, textarea { width: 100%; border: 1px solid #34383e; border-radius: 8px; background: #25292e;
+      color: #eee; padding: 9px 10px; font: inherit; outline: none; }
+    select:focus, textarea:focus { border-color: #d64b7d; }
+    .check { display: flex; align-items: center; gap: 8px; margin-top: 10px; cursor: pointer; }
+    .check input { accent-color: #d64b7d; }
+    .primary { width: 100%; border: 0; border-radius: 10px; padding: 13px; background: #d64b7d;
+      color: #fff; font-size: 15px; font-weight: 650; cursor: pointer; margin-bottom: 10px; }
+    .primary:hover { background: #e35b8d; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    button.secondary { border: 1px solid #30353a; border-radius: 9px; background: #1c1f22;
+      color: #ddd; padding: 11px 6px; cursor: pointer; font: inherit; }
+    button.secondary:hover { border-color: #d64b7d; color: #fff; }
+    details { margin-top: 10px; }
+    summary { cursor: pointer; color: #bbb; padding: 8px 2px; }
+    textarea { min-height: 66px; resize: vertical; margin-bottom: 7px; }
+    #textResult { white-space: pre-wrap; color: #ffd479; max-height: 150px; overflow: auto; }
+    #status { min-height: 18px; color: #8fb8ff; font-size: 11px; margin-top: 9px; text-align: center; }
+    .footer { display: flex; justify-content: space-between; margin-top: 10px; color: #777; font-size: 11px; }
+    .footer button { border: 0; background: none; color: #999; cursor: pointer; }
+    .disabled { opacity: .45; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <div class="brand">DeepTube Assistant<small>无字幕视频 · 双语字幕 · AI 笔记</small></div>
+    <label class="switch" title="总开关"><input id="enabled" type="checkbox" /><span class="slider"></span></label>
+  </div>
+
+  <div id="controls">
+    <div class="card">
+      <label class="field">字幕 / 笔记目标语言</label>
+      <select id="targetLang">
+        <option>简体中文</option><option>繁體中文</option><option>English</option>
+        <option>日本語</option><option>한국어</option>
+      </select>
+      <label class="field">翻译服务</label>
+      <select id="model">
+        <option value="deepseek-flash">DeepSeek Flash（快，推荐）</option>
+        <option value="deepseek-v4-pro">DeepSeek V4 Pro（高质量）</option>
+      </select>
+      <label class="field">无字幕转写引擎</label>
+      <select id="asrProvider">
+        <option value="local">本地 GPU（免费）</option>
+        <option value="groq">Groq Whisper（快）</option>
+        <option value="siliconflow">硅基流动</option>
+        <option value="openai">OpenAI Whisper</option>
+      </select>
+      <label class="check"><input id="onlyNoCaptions" type="checkbox" />仅无字幕视频自动处理（推荐）</label>
+      <label class="check"><input id="autoTranslate" type="checkbox" />外语字幕自动翻译</label>
+      <label class="check"><input id="autoAsr" type="checkbox" />无字幕时自动转写</label>
+    </div>
+
+    <button id="asr" class="primary">转写当前视频</button>
+    <div class="grid">
+      <button class="secondary" data-action="notes">生成 AI 笔记</button>
+      <button class="secondary" data-action="translate">字幕翻译</button>
+      <button class="secondary" data-action="immersive">页面双语</button>
+      <button class="secondary" data-action="toggle-panel">打开 / 收起面板</button>
+    </div>
+
+    <details>
+      <summary>文本翻译</summary>
+      <textarea id="textInput" placeholder="粘贴要翻译的文字…"></textarea>
+      <button id="translateText" class="secondary" style="width:100%">翻译文本</button>
+      <div id="textResult"></div>
+    </details>
+  </div>
+
+  <div id="status"></div>
+  <div class="footer"><span>自己的 Key · 无会员</span><button id="openOptions">完整设置</button></div>
+  <script src="popup.js"></script>
+</body>
+</html>

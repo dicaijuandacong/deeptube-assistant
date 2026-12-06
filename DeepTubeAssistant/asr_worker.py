@@ -1,0 +1,716 @@
+"""Job registry, worker thread and the transcription pipeline.
+
+Everything that *runs* an ASR job lives here: the in-memory job registry,
+the durable job store, the worker thread, the cloud upload and the local GPU
+fallback. The HTTP layer (`asr_http.py`) only reads this state, and
+`asr_service.py` wires both together.
+
+The job internals are **defined here**, so anything that changes their
+behaviour (e.g. a test that patches `_post_transcription`) must patch this
+module — `asr_service` only re-exports the names for convenience.
+
+Standalone smoke check: ``python asr_worker.py`` prints the configuration
+without touching the network.
+"""
+from __future__ import annotations
+
+import ctypes
+import glob
+import json
+import os
+import queue
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+# Task 2: deterministic ffmpeg chunking for cloud ASR uploads.
+# Task 3: bounded cloud retry, durable job checkpoints, cancellation.
+if __package__:  # imported as a package (tests) — relative import is available
+    from .asr_audio import merge_chunk_segments, merge_chunk_words, prepare_audio_chunks
+    from .asr_cloud import CLOUD_ASR, parse_segments, parse_words, status_of, transcribe_chunk
+    from .asr_jobs import JobCancelled, JobStore, redact
+else:  # `python asr_service.py`: script dir is on sys.path; __package__ is ''
+    from asr_audio import merge_chunk_segments, merge_chunk_words, prepare_audio_chunks
+    from asr_cloud import CLOUD_ASR, parse_segments, parse_words, status_of, transcribe_chunk
+    from asr_jobs import JobCancelled, JobStore, redact
+
+MODEL_NAME = os.environ.get("DTA_ASR_MODEL", "turbo")
+PROXY = os.environ.get("DTA_ASR_PROXY", "http://127.0.0.1:10809")
+WORKDIR = os.path.join(tempfile.gettempdir(), "dt_asr")
+
+# Cloud uploads are preprocessed/chunked by asr_audio: at most 15 minutes
+# and 20 MB per chunk (24 kbps mono keeps a full 15-minute chunk ~2.7 MB).
+CLOUD_MAX_SECONDS = 900
+CLOUD_MAX_BYTES = 20_000_000
+
+# Durable job checkpoints live OUTSIDE the extension directory: one
+# <jobId>/job.json per job, below the service's temp work dir.
+JOBS_ROOT = os.environ.get("DTA_ASR_JOBS_DIR", os.path.join(WORKDIR, "jobs"))
+#: The downloaded media lives in its own sub directory, so the checkpoint
+#: directory and the media directory can never overlap (a job's media is
+#: deleted when it finishes).
+MEDIA_ROOT = os.path.join(WORKDIR, "media")
+_STORE = None
+
+#: Finished jobs are dropped from the in-memory map after this long (their
+#: durable checkpoint stays on disk — the store is the source of truth).
+JOB_RETENTION_SECONDS = 6 * 3600
+
+#: The in-memory job registry and the work queue.
+JOBS = {}
+JOB_QUEUE = queue.Queue()
+#: Guards the registry: a job must not be queued twice.
+_JOB_LOCK = threading.RLock()
+
+
+def get_store():
+    """Return the durable job store (created on first use)."""
+    global _STORE
+    if _STORE is None:
+        _STORE = JobStore(JOBS_ROOT)
+    return _STORE
+
+
+def check_store_layout():
+    """Fail fast when the checkpoint dir would live inside the media dir.
+
+    The media of a finished job is deleted; a checkpoint stored below the
+    media dir would be deleted with it.
+    """
+    media = os.path.abspath(MEDIA_ROOT)
+    jobs = os.path.abspath(JOBS_ROOT)
+    if jobs == media or jobs.startswith(media + os.sep):
+        raise RuntimeError(
+            f"DTA_ASR_JOBS_DIR ({jobs}) must not be inside the media dir ({media})"
+        )
+    return True
+
+
+# ---------------------------------------------------------------------------
+# CUDA DLL preload — REQUIRED before importing faster_whisper on Windows
+# (CTranslate2 loads DLLs by name and ignores add_dll_directory alone).
+# ---------------------------------------------------------------------------
+def _preload_cuda_dlls():
+    import site
+
+    extra = []
+    for sp in site.getsitepackages():
+        for bin_dir in glob.glob(os.path.join(sp, "nvidia", "*", "bin")):
+            os.add_dll_directory(bin_dir)
+            extra.append(bin_dir)
+    for bin_dir in extra:
+        for dll in glob.glob(os.path.join(bin_dir, "*.dll")):
+            try:
+                ctypes.CDLL(dll)
+            except OSError:
+                pass
+    return extra
+
+
+_preload_cuda_dlls()
+
+_MODEL = None
+_MODEL_LOCK = threading.Lock()
+_DEVICE = "cpu"
+
+
+def get_model():
+    global _MODEL, _DEVICE
+    with _MODEL_LOCK:
+        if _MODEL is not None:
+            return _MODEL
+        from faster_whisper import WhisperModel
+
+        for device, ctype in (("cuda", "float16"), ("cpu", "int8")):
+            try:
+                _MODEL = WhisperModel(MODEL_NAME, device=device, compute_type=ctype)
+                _DEVICE = device
+                print(f"[asr] model {MODEL_NAME} on {device}/{ctype}")
+                return _MODEL
+            except Exception as e:  # noqa: BLE001
+                print(f"[asr] {device} load failed: {e}")
+        raise RuntimeError("no whisper backend available")
+
+
+def health():
+    """The payload of GET /health.
+
+    Besides the model state it says WHERE this service runs from, so a smoke
+    check or a test can prove that the process answering is the one it
+    started: ``python`` is the interpreter (the standalone runtime, not a
+    system Python), ``sourceDir`` the folder of the service modules (the
+    extension under test) and ``noBytecode`` whether ``-B`` is in effect.
+
+    ``device`` is only the default ("cpu") until a model is loaded;
+    ``modelLoaded`` says whether a model really sits on it.
+    """
+    busy = any(job["status"] in ("queued", "downloading", "transcribing")
+               for job in JOBS.values())
+    return {
+        "ok": True, "model": MODEL_NAME, "device": _DEVICE, "busy": busy,
+        "modelLoaded": _MODEL is not None,
+        "python": sys.executable,
+        "sourceDir": os.path.dirname(os.path.abspath(__file__)),
+        "noBytecode": bool(sys.dont_write_bytecode),
+    }
+
+
+# ---------------------------------------------------------------------------
+# job machinery
+# ---------------------------------------------------------------------------
+def _job_mode(provider, api_key):
+    """The job mode ("cloud" or "local") — persisted so a restart knows it."""
+    return "cloud" if (provider in CLOUD_ASR and api_key) else "local"
+
+
+def _same_active_work(record, url, provider, mode):
+    """Whether a registry entry is the same actual running transcription.
+
+    Local jobs compare only the URL: a cloud provider without a key still
+    falls back to the same faster-whisper worker. Cloud jobs must also match
+    their provider so Groq and OpenAI are never merged by accident.
+    """
+    if record.get("url") != url or record.get("status") not in (
+        "queued", "downloading", "transcribing"
+    ):
+        return False
+    record_mode = record.get("mode") or (
+        "cloud" if record.get("provider") in CLOUD_ASR else "local"
+    )
+    if record_mode != mode:
+        return False
+    return mode == "local" or record.get("provider") == provider
+
+
+def _active_duplicate(url, provider, mode, exclude_id=None):
+    """The active registry entry doing the same work, if one already exists."""
+    return next(
+        (job_id for job_id, record in JOBS.items()
+         if job_id != exclude_id and _same_active_work(record, url, provider, mode)),
+        None,
+    )
+
+
+def _job_payload(job_id, url, provider, api_key, model, record=None):
+    """Build the in-memory job payload.
+
+    This is the ONLY place the API key lives: it is never written to the
+    checkpoint, the logs or an error message.
+    """
+    record = record or {}
+    return {
+        "id": job_id,
+        "status": "queued",
+        "progress": 0,
+        "message": "排队中…",
+        "url": url,
+        "provider": provider,
+        "api_key": api_key,  # in-memory only — never written to disk
+        "model": model,
+        # The engine that really runs this job — reported by the status
+        # route, so the extension labels the result with the engine used.
+        "mode": _job_mode(provider, api_key),
+        "title": record.get("title", ""),
+        "duration": record.get("duration", 0),
+        "segments": None,
+        "error": None,
+        "created": record.get("created", time.time()),
+    }
+
+
+def _sweep_jobs():
+    """Forget finished jobs nobody polls any more (and their API keys)."""
+    now = time.time()
+    for job_id, job in list(JOBS.items()):
+        if job.get("status") in ("done", "error", "cancelled") and \
+                now - job.get("created", now) > JOB_RETENTION_SECONDS:
+            JOBS.pop(job_id, None)
+            get_store().forget(job_id)  # release the remembered key
+
+
+def new_job(url, provider="", api_key="", model="", job_id=None):
+    """Register a job and persist its checkpoint.
+
+    The API key stays in the in-memory payload only — the durable
+    ``job.json`` never receives it (the store strips it and redacts it).
+
+    With ``job_id`` an unfinished job of the SAME source is resumed instead
+    of a new one being created: the persisted chunk checkpoints are kept, so
+    the chunks that were already transcribed are not uploaded a second time.
+    A job id that belongs to a different URL or provider is never reused —
+    its chunk cache belongs to another video.
+    """
+    store = get_store()
+    with _JOB_LOCK:
+        if job_id:
+            record = store.get(job_id)
+            if record:
+                same_source = (record.get("url") == url
+                               and record.get("provider") == provider)
+                if record.get("status") in ("cancelled", "done"):
+                    if same_source:
+                        # If the same video is still running under another
+                        # client ID, join that work instead of starting a
+                        # second download/transcription.
+                        active = _active_duplicate(url, provider,
+                                                   _job_mode(provider, api_key),
+                                                   exclude_id=job_id)
+                        if active:
+                            return active
+                        return job_id  # terminal — never resumed, never restarted
+                    # A terminal job of ANOTHER source: its id is NOT reused.
+                    # The caller would otherwise adopt the finished result of
+                    # a different video.
+                elif same_source:
+                    if JOBS.get(job_id, {}).get("status") in ("queued", "downloading",
+                                                                "transcribing"):
+                        return job_id  # already running — do not queue it twice
+                    active = _active_duplicate(url, provider,
+                                               _job_mode(provider, api_key),
+                                               exclude_id=job_id)
+                    if active:
+                        return active
+                    store.update(job_id, status="queued", url=url, provider=provider,
+                                 model=model, message="排队中…", error=None,
+                                 mode=_job_mode(provider, api_key))
+                    store.set_secret(job_id, api_key)
+                    JOBS[job_id] = _job_payload(job_id, url, provider, api_key,
+                                                model, record)
+                    JOB_QUEUE.put(job_id)
+                    return job_id
+                # a different source: the chunk cache belongs to another
+                # video, so a fresh job is created instead of resuming this one
+        # Different browser tabs (or an init/manual race) may generate
+        # different client IDs for the same actual work. Reuse the active
+        # registry entry instead of downloading and transcribing it twice.
+        mode = _job_mode(provider, api_key)
+        for existing_id, existing in JOBS.items():
+            if _same_active_work(existing, url, provider, mode):
+                return existing_id
+        # A client-supplied job id that the store does not know yet is
+        # adopted: the extension generated it, so a reload can resume the
+        # very same job instead of starting a second one.
+        record = store.create(url, provider, model, secret=api_key, job_id=job_id)
+        job_id = record["id"]
+        store.update(job_id, mode=_job_mode(provider, api_key))
+        JOBS[job_id] = _job_payload(job_id, url, provider, api_key, model, record)
+        JOB_QUEUE.put(job_id)
+        _sweep_jobs()
+        return job_id
+
+
+def restore_jobs():
+    """Re-queue the jobs that were still running when the service stopped.
+
+    A cloud job cannot continue after a restart: its API key is never
+    persisted. Such a job is marked as failed with an actionable message —
+    its chunk checkpoints are kept, so re-submitting the same job id
+    resumes it and only uploads the chunks that are still missing. Local
+    (GPU) jobs are re-queued and start over.
+    """
+    store = get_store()
+    for record in store.all():
+        job_id = record.get("id")
+        if not job_id or record.get("status") in ("done", "error", "cancelled"):
+            continue
+        # a checkpoint written by an older build has no "mode": fall back to
+        # the provider, so a cloud job is never re-queued on the local GPU
+        mode = record.get("mode") or (
+            "cloud" if record.get("provider") in CLOUD_ASR else "local")
+        if mode == "cloud":
+            store.update(
+                job_id, status="error",
+                error="服务重启：云端任务的分块进度已保存，请用同一 jobId 重新提交以继续",
+            )
+            continue
+        JOBS[job_id] = _job_payload(job_id, record.get("url", ""),
+                                    record.get("provider", ""), "",
+                                    record.get("model", ""), record)
+        JOB_QUEUE.put(job_id)
+
+
+# ---------------------------------------------------------------------------
+# cloud transcription
+# ---------------------------------------------------------------------------
+#: Cancellation predicate of the cloud upload that is currently in flight.
+#: It is kept per thread so that `_post_transcription` can abort a retry
+#: loop without changing its (stable) five-argument signature.
+_LOCAL = threading.local()
+
+
+def _abort_predicate():
+    """The cancellation predicate of the upload running in this thread."""
+    return getattr(_LOCAL, "abort", None)
+
+
+def _post_transcription(path, provider, api_key, model, duration):
+    """POST one audio file and return its segments and word timestamps.
+
+    Transient failures (network errors, 429, 5xx) are retried with a bounded
+    backoff inside `transcribe_chunk`; 400/401/403 fail immediately.
+    """
+    payload = transcribe_chunk(path, provider, api_key, model,
+                               should_abort=_abort_predicate())
+    segments = parse_segments(payload, duration)
+    if not segments:
+        raise RuntimeError(f"{provider} returned no text")
+    return {"segments": segments, "words": parse_words(payload)}
+
+
+def _transcript_parts(result):
+    """Normalize new transcription results and legacy segment-only test doubles."""
+    if isinstance(result, dict):
+        return result.get("segments") or [], result.get("words") or []
+    return result, []
+
+
+#: How far a stored chunk may differ from the freshly planned one and still
+#: be reused (the fresh plan is rounded to milliseconds by ffmpeg).
+CHUNK_MATCH_TOLERANCE = 0.5
+
+
+def _reusable_chunk(cached, fresh_start, fresh_end):
+    """The stored chunk when it still matches the fresh plan, else ``None``.
+
+    The stored start/end win: the cached segments were produced from that
+    span, so they must be offset with it. A stored span that does not match
+    the fresh plan belongs to another cut of the media and is not reused.
+    """
+    if not isinstance(cached, dict):
+        return None
+    try:
+        stored_start = float(cached.get("start", 0.0))
+        stored_end = float(cached.get("end", stored_start))
+    except (TypeError, ValueError):
+        return None
+    if abs(stored_start - fresh_start) > CHUNK_MATCH_TOLERANCE:
+        return None
+    if abs(stored_end - fresh_end) > CHUNK_MATCH_TOLERANCE:
+        return None
+    segments = cached.get("segments")
+    if not isinstance(segments, list):
+        return None
+    words = cached.get("words") or []
+    if not isinstance(words, list):
+        words = []
+    return {"start": stored_start, "end": stored_end, "segments": segments,
+            "words": words}
+
+
+def transcribe_cloud(path, provider, api_key, model, duration, job,
+                     store=None, job_id=None):
+    """POST the audio to a cloud ASR. Audio longer than 15 minutes or bigger
+    than 20 MB is preprocessed into ffmpeg chunks whose per-chunk segments
+    are merged back with each chunk's source offset, so timestamps of the
+    merged transcript stay absolute even for multi-hour videos.
+
+    When `store` and `job_id` are given the run is checkpointed: every
+    finished chunk is persisted (so a resume skips it instead of uploading
+    it again) and the job's cancelled status is checked before each chunk is
+    scheduled — a cancelled job stops after the in-flight chunk.
+    """
+    checkpointed = store is not None and job_id is not None
+    job["words"] = []
+    if checkpointed and store.is_cancelled(job_id):
+        raise JobCancelled(f"job {job_id} was cancelled")
+
+    previous_abort = getattr(_LOCAL, "abort", None)
+    _LOCAL.abort = (lambda: store.is_cancelled(job_id)) if checkpointed else None
+    try:
+        done = {}
+        if checkpointed:
+            for item in store.get(job_id).get("chunks") or []:
+                if isinstance(item, dict) and isinstance(item.get("index"), int):
+                    done[item["index"]] = item
+
+        if duration and duration <= CLOUD_MAX_SECONDS and os.path.getsize(path) <= CLOUD_MAX_BYTES:
+            # short audio: one chunk that covers the whole file. It is
+            # checkpointed as chunk 0, so a resume does not upload it again.
+            cached = _reusable_chunk(done.get(0), 0.0, float(duration or 0.0))
+            if cached is not None:
+                job["message"] = f"云端转写中（{provider}）…（使用已有进度）"
+                job["progress"] = 99
+                job["words"] = merge_chunk_words([cached])
+                return merge_chunk_segments([cached])
+            job["message"] = f"云端转写中（{provider}）…"
+            result = _post_transcription(path, provider, api_key, model, duration)
+            segments, words = _transcript_parts(result)
+            job["words"] = words
+            if checkpointed:
+                store.record_chunk(job_id, 0, 0.0, float(duration or 0.0),
+                                   segments, words=words)
+                store.update(job_id, status="transcribing", progress=99)
+            return segments
+
+        job["message"] = "切分音轨（15 分钟/20 MB 分块）…"
+        chunks = prepare_audio_chunks(
+            path, os.path.dirname(path) or ".", duration,
+            max_seconds=CLOUD_MAX_SECONDS, max_bytes=CLOUD_MAX_BYTES,
+        )
+        results = []
+        for i, chunk in enumerate(chunks):
+            if checkpointed and store.is_cancelled(job_id):
+                raise JobCancelled(f"job {job_id} was cancelled")
+            cached = _reusable_chunk(done.get(chunk.index), chunk.start, chunk.end)
+            if cached is not None:
+                # already transcribed by an earlier run — reuse it, do not re-upload
+                results.append(cached)
+                job["progress"] = min(99, int((i + 1) * 100 / len(chunks)))
+                continue
+            job["message"] = f"云端转写中（{provider}，{i + 1}/{len(chunks)}）…"
+            result = _post_transcription(chunk.path, provider, api_key, model,
+                                         chunk.end - chunk.start)
+            segments, words = _transcript_parts(result)
+            results.append({"start": chunk.start, "end": chunk.end,
+                            "segments": segments, "words": words})
+            job["progress"] = min(99, int((i + 1) * 100 / len(chunks)))
+            if checkpointed:
+                store.record_chunk(job_id, chunk.index, chunk.start, chunk.end,
+                                   segments, words=words)
+        job["words"] = merge_chunk_words(results)
+        return merge_chunk_segments(results)
+    finally:
+        _LOCAL.abort = previous_abort
+
+
+# ---------------------------------------------------------------------------
+# download / local GPU transcription
+# ---------------------------------------------------------------------------
+def _run(cmd, timeout=1800):
+    """Run a subprocess; returns (code, stdout, stderr) — kept SEPARATE so
+    yt-dlp's JSON on stdout can't be polluted by warnings on stderr."""
+    proc = subprocess.run(
+        cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=timeout,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def _yt_info(url):
+    """Fetch video metadata JSON. Tries proxy first, then direct."""
+    attempts = []
+    if PROXY:
+        attempts.append(["--proxy", PROXY])
+    attempts.append([])  # direct
+    stdout = stderr = ""
+    for extra in attempts:
+        _code, stdout, stderr = _run(
+            ["yt-dlp", "--no-playlist", "-j", *extra, url], timeout=120
+        )
+        for line in reversed(stdout.strip().splitlines()):
+            if line.startswith("{"):
+                try:
+                    return json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+    raise RuntimeError(f"yt-dlp info failed: {(stderr or stdout)[-300:]}")
+
+
+def download_audio(url, job_dir):
+    """yt-dlp audio-only download. Returns (filepath, title, duration)."""
+    out_tpl = os.path.join(job_dir, "audio.%(ext)s")
+    info = _yt_info(url)
+    title = info.get("title") or ""
+    duration = float(info.get("duration") or 0)
+
+    err_tail = ""
+    for attempt_proxy in ([PROXY] if PROXY else []) + [None]:
+        cmd = ["yt-dlp", "--no-playlist", "-f", "bestaudio/best",
+               "-o", out_tpl, "--no-part"]
+        if attempt_proxy:
+            cmd += ["--proxy", attempt_proxy]
+        cmd.append(url)
+        code, stdout, stderr = _run(cmd)
+        if code == 0:
+            files = [
+                os.path.join(job_dir, f)
+                for f in os.listdir(job_dir)
+                if f.startswith("audio.")
+            ]
+            if files:
+                return files[0], title, duration
+        err_tail = (stderr or stdout)[-300:]
+    raise RuntimeError(f"yt-dlp download failed: {err_tail}")
+
+
+def transcribe(path, duration, job, store=None, job_id=None):
+    model = get_model()
+    total = duration or 0
+
+    def run(vad):
+        nonlocal total
+        try:  # batched pipeline = big GPU speedup for long videos
+            from faster_whisper import BatchedInferencePipeline
+
+            segments, info = BatchedInferencePipeline(model=model).transcribe(
+                path, vad_filter=vad, batch_size=8,
+                condition_on_previous_text=False, word_timestamps=True,
+            )
+        except Exception as e:  # noqa: BLE001 — fall back to single-stream
+            print(f"[asr] batched unavailable ({e}), single-stream")
+            segments, info = model.transcribe(
+                path, vad_filter=vad, beam_size=5,
+                condition_on_previous_text=False, word_timestamps=True,
+            )
+        if not total:
+            total = info.duration or 0
+        out = []
+        all_words = []
+        for number, seg in enumerate(segments):
+            out.append(
+                {"start": round(seg.start, 2), "end": round(seg.end, 2), "text": seg.text.strip()}
+            )
+            for w in (seg.words or []):
+                all_words.append({"w": w.word, "s": round(w.start, 2), "e": round(w.end, 2)})
+            if total > 0:
+                job["progress"] = min(99, int(seg.end / total * 100))
+            job["message"] = f"转写中 {job['progress']}%"
+            if store is not None and job_id is not None and number % 20 == 0:
+                if store.is_cancelled(job_id):  # stop burning GPU on a cancelled job
+                    raise JobCancelled(f"job {job_id} was cancelled")
+        return out, all_words
+
+    out, words = run(True)
+    if not out:
+        # VAD classifies sung vocals as non-speech and filters music videos
+        # to zero — retry once with VAD off.
+        job["message"] = "VAD 滤空（音乐/演唱类内容），关闭 VAD 重试…"
+        out, words = run(False)
+    job["segments"] = out
+    job["words"] = words
+    job["progress"] = 100
+    job["status"] = "done"
+    job["message"] = f"完成：{len(out)} 段"
+
+
+# ---------------------------------------------------------------------------
+# the worker
+# ---------------------------------------------------------------------------
+def _is_client_error(exc) -> bool:
+    """A cloud failure a local GPU run cannot fix: a non-retryable 4xx.
+
+    400/401/403 mean the request or the key is wrong. Asking the local GPU
+    instead would silently burn a full transcription and hide the reason —
+    the README promises that 401/403 do not fall back. 429 and 5xx are NOT
+    client errors: they are the transient failures the fallback exists for.
+    """
+    status = status_of(exc)
+    return status is not None and 400 <= status < 500 and status != 429
+
+
+def process_job(job_id):
+    """Run one job end to end: download -> transcribe -> persist.
+
+    The durable checkpoint is updated at every step, so a cancelled job stops
+    after the in-flight chunk and a restarted service can resume from the
+    chunks that were already transcribed.
+    """
+    job = JOBS.get(job_id)
+    if job is None:
+        return
+    store = get_store()
+    job_dir = os.path.join(MEDIA_ROOT, job_id)
+    api_key = job.get("api_key") or ""
+    try:
+        if store.is_cancelled(job_id):  # cancelled before it even started
+            job["status"] = "cancelled"
+            job["message"] = "已取消"
+            job.pop("api_key", None)
+            return
+        os.makedirs(job_dir, exist_ok=True)
+        job["status"] = "downloading"
+        job["message"] = "下载音轨…（走代理）"
+        store.update(job_id, status="downloading", message=job["message"])
+        audio, title, duration = download_audio(job["url"], job_dir)
+        if store.is_cancelled(job_id):  # cancelled while the audio downloaded
+            job["status"] = "cancelled"
+            job["message"] = "已取消"
+            job.pop("api_key", None)
+            return
+        job["title"] = title
+        job["duration"] = duration
+        job["status"] = "transcribing"
+        job["message"] = "加载模型…"
+        store.update(job_id, status="transcribing", title=title,
+                     duration=duration, message=job["message"])
+        if job.get("provider") in CLOUD_ASR and api_key:
+            try:
+                job["segments"] = transcribe_cloud(
+                    audio, job["provider"], api_key, job.get("model"), duration, job,
+                    store=store, job_id=job_id,
+                )
+            except JobCancelled:
+                job["status"] = "cancelled"
+                job["message"] = "已取消"
+                store.update(job_id, status="cancelled", message=job["message"])
+                job.pop("api_key", None)
+                print(f"[asr] cancelled {job_id}")
+                return
+            except Exception as e:  # noqa: BLE001 — cloud failed
+                if _is_client_error(e):
+                    # A wrong key or a malformed request cannot be fixed by
+                    # the local GPU. Fail with an actionable message instead
+                    # of silently burning a full local transcription.
+                    job["message"] = f"云端转写被拒绝（{redact(str(e), api_key)}）"
+                    store.update(job_id, message=job["message"])
+                    raise RuntimeError(
+                        f"云端转写被拒绝（HTTP {status_of(e)}）：请检查转写引擎的 API Key"
+                        f"（不会回退到本地 GPU）"
+                    ) from e
+                job["message"] = f"云端失败（{redact(str(e), api_key)}），回退本地 GPU…"
+                # The mode records the engine that will really finish this job,
+                # so duplicate detection and the final label both stay honest.
+                job["mode"] = "local"
+                store.update(job_id, message=job["message"], mode="local")
+                transcribe(audio, duration, job, store=store, job_id=job_id)
+            else:
+                job["progress"] = 100
+                job["status"] = "done"
+                job["message"] = f"完成（{job['provider']} 云端）：{len(job['segments'])} 段"
+        else:
+            transcribe(audio, duration, job, store=store, job_id=job_id)
+        if store.is_cancelled(job_id):  # a late cancel stays cancelled
+            job["status"] = "cancelled"
+            job["message"] = "已取消"
+        store.update(job_id, status=job["status"], progress=job["progress"],
+                     segments=job.get("segments"), words=job.get("words"),
+                     message=job["message"], error=None)
+        if job["status"] in ("done", "error", "cancelled"):
+            job.pop("api_key", None)  # the key is not needed any more
+        print(f"[asr] done {job_id}: {title} ({len(job.get('segments') or [])} segs)")
+    except JobCancelled:
+        job["status"] = "cancelled"
+        job["message"] = "已取消"
+        store.update(job_id, status="cancelled", message=job["message"])
+        job.pop("api_key", None)
+        print(f"[asr] cancelled {job_id}")
+    except Exception as e:  # noqa: BLE001
+        job["status"] = "error"
+        job["error"] = redact(str(e)[:500], api_key)
+        store.update(job_id, status="error", error=job["error"])
+        job.pop("api_key", None)
+        print(f"[asr] FAILED {job_id}: {redact(str(e), api_key)}")
+    finally:
+        shutil.rmtree(job_dir, ignore_errors=True)
+
+
+def worker():
+    while True:
+        job_id = JOB_QUEUE.get()
+        try:
+            process_job(job_id)
+        except Exception as e:  # noqa: BLE001 — the queue must survive
+            job = JOBS.get(job_id) or {}
+            print(f"[asr] worker error {job_id}: "
+                  f"{redact(str(e), job.get('api_key') or '')}")
+
+
+if __name__ == "__main__":
+    print(f"[asr] worker module — model={MODEL_NAME}, proxy={PROXY or 'direct'}")
+    print(f"[asr] work dir={WORKDIR}")
+    print(f"[asr] checkpoints={JOBS_ROOT}")
+    print(f"[asr] media={MEDIA_ROOT}")

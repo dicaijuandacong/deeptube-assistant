@@ -1,0 +1,14 @@
+# Changelog
+
+## 0.9.1 - 2026-12-05
+
+- Increased side-panel subtitle typography for readability.
+
+## 0.9.0 - 2026-12-05
+
+- Added zero-click automatic captions: cache, YouTube tracks, then the selected ASR engine.
+- Prevented duplicate active transcription jobs across tabs, retries and client job IDs.
+- Switched the local default model to faster-whisper `turbo`.
+- Added local and cloud word-level timestamps with checkpoint persistence.
+- Increased video overlay subtitle size and contrast.
+- Corrected the engine label when a cloud provider is selected without an API key and the job actually runs locally.

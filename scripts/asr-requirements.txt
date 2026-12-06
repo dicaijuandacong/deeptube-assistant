@@ -1,0 +1,15 @@
+# DeepTube Assistant — packages of the standalone ASR runtime.
+#
+# Installed by scripts\setup_asr_runtime.ps1 into runtime\asr-venv
+# (   uv pip install --python runtime\asr-venv\Scripts\python.exe -r scripts\asr-requirements.txt   ).
+# The runtime lives OUTSIDE the extension folder: Chrome loads that folder as-is.
+#
+# The first three lines are the service's own dependencies. The last two were
+# added on evidence on 2026-11-23 (docs\v08-test-report.md, "runtime fixes"):
+# with only the three, the service started and even loaded the model on the
+# GPU, but the FIRST real transcription failed.
+faster-whisper            # whisper on the GPU (ctranslate2 backend)
+requests                  # cloud ASR uploads (asr_cloud.py)
+nvidia-cuda-runtime-cu12  # cudart64_12.dll; found by the DLL preload in asr_worker._preload_cuda_dlls
+nvidia-cublas-cu12>=12,<13  # ctranslate2.dll delay-loads cublas64_12.dll -> without it the first encode fails: "Library cublas64_12.dll is not found or cannot be loaded"
+av<19                     # PyAV 19 dropped the metadata_errors argument faster-whisper 1.2.1 still passes to av.open() -> TypeError at every decode
