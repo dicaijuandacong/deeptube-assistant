@@ -223,7 +223,7 @@ function createContentScript({
   };
 
   vm.createContext(sandbox);
-  for (const file of ['content/cache.js', 'content/translation-core.js']) {
+  for (const file of ['content/cache.js', 'content/cache-quality.js', 'content/translation-core.js']) {
     vm.runInContext(readFileSync(join(EXTENSION_DIR, file), 'utf8'), sandbox, { filename: file });
   }
   vm.runInContext(MAIN_SOURCE, sandbox, { filename: 'main.js' });
@@ -812,6 +812,45 @@ describe('main.js restore of a partly translated result', { skip: HAS_REPAIR ? f
     assert.equal(
       app.toasts.filter((t) => t.includes('条未翻译')).length, 1,
       `the count is toasted once per visit, got: ${JSON.stringify(app.toasts)}`
+    );
+  });
+
+  it('a stale-era cached transcript (giant unpunctuated blocks) is pruned, never restored', async () => {
+    // Old pipeline versions cached local-GPU output as giant blocks with no
+    // punctuation. Restoring them re-serves that broken experience forever:
+    // the quality gate must drop the record so the chain re-fetches fresh.
+    const cache = require(join(EXTENSION_DIR, 'content', 'cache.js'));
+    const block = '大家好欢迎来到频道今天这期节目和大家分享一篇智库的报告'.repeat(4);
+    const giant = [
+      { start: 0, end: 120, text: block },
+      { start: 120, end: 260, text: `${block}之二` },
+    ];
+    const record = {
+      schemaVersion: 2,
+      videoId: 'vid0000000A',
+      title: 'Old Video',
+      updatedAt: 1,
+      lastAccessedAt: 1,
+      source: {
+        kind: 'asr', trackLang: 'zh', trackName: '本地转写 (faster-whisper GPU)',
+        provider: 'local', model: 'turbo', segments: giant,
+        sourceHash: cache.makeSourceHash(giant), status: 'done',
+      },
+      translations: {}, notes: {}, activeJob: null,
+    };
+    const storage = new Map([['dta:vid0000000A', record]]);
+    const app = createContentScript({ storage });
+    await waitForInit(app);
+    assert.ok(
+      !app.statusTexts().some((t) => t.includes('已恢复缓存')),
+      'the stale-era transcript must never be restored'
+    );
+    const giantShown = app.shown.segments.some(({ segs }) =>
+      Array.isArray(segs) && segs.some((s) => String(s?.text || '').includes('智库的报告')));
+    assert.equal(giantShown, false, 'the giant blocks never reached the panel');
+    await waitFor(
+      () => app.removed.includes('dta:vid0000000A'),
+      'the stale record is pruned so the next visit re-fetches'
     );
   });
 });

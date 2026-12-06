@@ -149,7 +149,7 @@ window.DTA = window.DTA || {};
    * removal, storage is read again and changed/newly-active records are kept.
    */
   async function writeCacheRecord(ctx, patch = null, options = {}) {
-    const { jobOwner = null, aiContext = false, pruneOnly = false, migration = false } = options;
+    const { jobOwner = null, aiContext = false, pruneOnly = false, migration = false, dropKey = false } = options;
     if (!contextCurrent(ctx, aiContext)) return { written: false, stale: true };
     return withCacheLock(async () => {
       if (!contextCurrent(ctx, aiContext)) return { written: false, stale: true };
@@ -159,6 +159,15 @@ window.DTA = window.DTA || {};
       const latest = records[ctx.key]?.schemaVersion === DTA.cache.SCHEMA_VERSION
         ? records[ctx.key] : null;
       const migrationSkipped = migration && Boolean(latest);
+      if (dropKey) {
+        // Forced removal of a defective record (quality gate): the entry is
+        // not merely over the limit, it must never be served again. Removal
+        // happens inside the same lock as every other write.
+        if (!contextCurrent(ctx, aiContext)) return { written: false, stale: true };
+        await chrome.storage.local.remove([ctx.key]);
+        delete records[ctx.key];
+        return { written: false, acquired: true, dropped: true };
+      }
       if (!pruneOnly) {
         // If another writer already converted this key to schema 2, its
         // newer source/derivatives win; apply the migration only to a legacy
@@ -280,6 +289,15 @@ window.DTA = window.DTA || {};
       state.cacheRecord = null;
       await writeCacheRecord(makeContext(), null, { pruneOnly: true });
       return isVideoCurrent(generation, videoId) ? null : null;
+    }
+    // Quality gate: transcripts cached by old pipeline versions (giant
+    // unpunctuated blocks from the pre-word-timestamp era) are dropped so the
+    // chain re-fetches the video with the current pipeline instead of
+    // re-serving a broken experience forever.
+    if (DTA.cacheQuality?.check(record?.source)) {
+      state.cacheRecord = null;
+      await writeCacheRecord(makeContext(), null, { dropKey: true });
+      return null;
     }
     record.lastAccessedAt = Date.now();
     state.cacheRecord = record;

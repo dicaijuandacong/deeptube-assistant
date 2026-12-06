@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>DeepTube 缓存体检</title>
+<style>
+  body { background: #0f1115; color: #d7dce3; font: 13px/1.7 ui-monospace, Consolas, monospace; margin: 24px; }
+  h1 { font-size: 16px; color: #fff; margin: 0 0 4px; }
+  .hint { color: #8a919c; margin-bottom: 14px; }
+  .stale { color: #ff7b72; }
+  .ok { color: #7ee787; }
+  .nosrc { color: #8a919c; }
+  .sum { color: #79c0ff; font-weight: 700; margin: 10px 0; }
+  a { color: #79c0ff; }
+</style>
+</head>
+<body>
+<h1>DeepTube 缓存体检</h1>
+<div class="hint">扫描全部缓存字幕；标记旧管线产物（巨型无标点分段），?apply=1 时清理（先自动下载备份 JSON）。</div>
+<pre id="out">扫描中…</pre>
+<script src="content/cache-quality.js"></script>
+<script src="maintenance.js"></script>
+</body>
+</html>

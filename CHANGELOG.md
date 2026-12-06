@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.4 - 2026-12-06
+
+- Cached transcripts from old pipeline versions (giant unpunctuated blocks) are now detected on restore, dropped inside the write lock, and re-fetched with the current pipeline — stale quality can no longer be served forever.
+- New cache maintenance page (`maintenance.html`, linked from the options page): lists every cached transcript with a quality verdict, and can purge stale entries after downloading a JSON backup.
+
 ## 0.11.3 - 2026-12-06
 
 - Stale ASR markers from a dead session no longer stall a video forever: never-submitted markers are cleared on sight, and a resume the service forgot is re-submitted as a fresh job automatically.
