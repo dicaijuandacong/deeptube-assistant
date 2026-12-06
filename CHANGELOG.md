@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.1 - 2026-12-05
+
+- Re-cut finished transcripts into short subtitle lines from word timestamps (pause + punctuation + length caps), fixing run-on unpunctuated lines.
+- Added a Chinese initial prompt to the local pipeline to coax punctuation out of faster-whisper.
+
 ## 0.10.0 - 2026-12-05
 
 - Added a parallel cloud lane: cloud transcriptions run next to the local GPU instead of queuing behind it.

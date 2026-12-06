@@ -1,10 +1,12 @@
 {
   "manifest_version": 3,
   "name": "DeepTube Assistant — AI 双语字幕与视频笔记",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "YouTube 双语字幕、点击跳转、AI 视频笔记。字幕本地获取，AI 走你自己的 OpenAI 兼容 API（默认 DeepSeek），无会员无订阅。",
   "minimum_chrome_version": "111",
-  "permissions": ["storage"],
+  "permissions": [
+    "storage"
+  ],
   "host_permissions": [
     "*://www.youtube.com/*",
     "https://api.deepseek.com/*",
@@ -24,13 +26,19 @@
   "options_page": "options/options.html",
   "content_scripts": [
     {
-      "matches": ["*://www.youtube.com/*"],
-      "js": ["page-world.js"],
+      "matches": [
+        "*://www.youtube.com/*"
+      ],
+      "js": [
+        "page-world.js"
+      ],
       "world": "MAIN",
       "run_at": "document_start"
     },
     {
-      "matches": ["*://www.youtube.com/*"],
+      "matches": [
+        "*://www.youtube.com/*"
+      ],
       "js": [
         "content/cache.js",
         "content/util.js",

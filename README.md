@@ -4,7 +4,7 @@
 
 **无会员、无订阅、无第三方中转。** 翻译、笔记和云端转写使用你自己的 OpenAI 兼容 API；本机转写使用 faster-whisper + NVIDIA CUDA。
 
-当前版本：**0.10.0**
+当前版本：**0.10.1**
 
 ## 主要功能
 
@@ -107,7 +107,7 @@ Python（使用安装脚本创建的运行环境，且需要 `ffmpeg`）：
 runtime\asr-venv\Scripts\python.exe -X utf8 -B -m unittest discover -s tests -p "test_asr_*.py"
 ```
 
-当前结果：**139 项通过**。
+当前结果：**145 项通过**。
 
 真实可用性仍取决于 YouTube 下载、网络、各云端 provider 的额度与兼容性。方言识别准确率需要使用对应样本另行验收。
 

@@ -638,12 +638,14 @@ def transcribe(path, duration, job, store=None, job_id=None):
             segments, info = BatchedInferencePipeline(model=model).transcribe(
                 path, vad_filter=vad, batch_size=8,
                 condition_on_previous_text=False, word_timestamps=True,
+                initial_prompt="以下是普通话的句子，带标点。",
             )
         except Exception as e:  # noqa: BLE001 — fall back to single-stream
             print(f"[asr] batched unavailable ({e}), single-stream")
             segments, info = model.transcribe(
                 path, vad_filter=vad, beam_size=5,
                 condition_on_previous_text=False, word_timestamps=True,
+                initial_prompt="以下是普通话的句子，带标点。",
             )
         if not total:
             total = info.duration or 0
@@ -689,6 +691,72 @@ def _is_client_error(exc) -> bool:
     """
     status = status_of(exc)
     return status is not None and 400 <= status < 500 and status != 429
+
+
+# ---------------------------------------------------------------------------
+# subtitle-friendly re-segmentation (word timestamps → readable lines)
+# ---------------------------------------------------------------------------
+#: turbo often returns long unpunctuated Chinese runs. The word timings cut
+#: them into subtitle lines at natural pauses, without trusting the model to
+#: produce punctuation at all.
+SUB_LINE_MAX_SECONDS = 6.0
+SUB_LINE_MAX_CJK = 24
+SUB_LINE_MAX_WORDS = 16
+SUB_PAUSE = 0.45
+SUB_BREAK = "。！？；，、：,.!?;:"
+
+
+def _subtitle_lines(segments, words):
+    """Re-cut a transcript into short, readable subtitle lines.
+
+    Lines end at a natural pause (a gap between two words), at a punctuation
+    mark the model DID emit, or at a length/duration cap. Timestamps come
+    from the words, so every line stays exactly on the audio. Without word
+    data (e.g. SenseVoice) the original segments are returned untouched.
+    """
+    if not words:
+        return segments
+    lines = []
+    text_parts, start_at, end_at = [], None, None
+
+    def flush():
+        nonlocal text_parts, start_at, end_at
+        text = "".join(text_parts).strip()
+        if text and start_at is not None:
+            lines.append({"start": round(start_at, 2),
+                          "end": round(end_at, 2), "text": text})
+        text_parts, start_at, end_at = [], None, None
+
+    previous_end = None
+    for word in words:
+        start, end = float(word["s"]), float(word["e"])
+        token = str(word["w"])
+        if text_parts and previous_end is not None and start - previous_end >= SUB_PAUSE:
+            flush()
+        if start_at is None:
+            start_at = start
+        end_at = end
+        text_parts.append(token)
+        previous_end = end
+        joined = "".join(text_parts)
+        if token.rstrip()[-1:] in SUB_BREAK:
+            flush()
+        elif len(joined) >= SUB_LINE_MAX_CJK or len(text_parts) >= SUB_LINE_MAX_WORDS \
+                or end_at - start_at >= SUB_LINE_MAX_SECONDS:
+            flush()
+    flush()
+    return lines or segments
+
+
+def _apply_subtitle_lines(job):
+    """Re-cut a finished job's segments and keep the 段 count in its message."""
+    if not job or job.get("status") != "done":
+        return
+    cut = _subtitle_lines(job.get("segments"), job.get("words") or [])
+    if cut is not job.get("segments"):
+        job["segments"] = cut
+        head = job.get("message", "").rsplit("：", 1)[0] or "完成"
+        job["message"] = f"{head}：{len(cut)} 段"
 
 
 def process_job(job_id):
@@ -776,6 +844,7 @@ def process_job(job_id):
         if store.is_cancelled(job_id):  # a late cancel stays cancelled
             job["status"] = "cancelled"
             job["message"] = "已取消"
+        _apply_subtitle_lines(job)
         store.update(job_id, status=job["status"], progress=job["progress"],
                      segments=job.get("segments"), words=job.get("words"),
                      message=job["message"], error=None)

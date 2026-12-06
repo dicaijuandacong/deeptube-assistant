@@ -100,8 +100,10 @@ class JobWordPersistenceTests(unittest.TestCase):
 
         stored = self.store.get(job_id)
         self.assertEqual(stored["status"], "done")
+        # The persisted lines are re-cut from the word timings, so their
+        # timestamps track the words, not the pre-cut segment.
         self.assertEqual(stored["segments"], [
-            {"start": 0.0, "end": 1.0, "text": "hello"},
+            {"start": 0.0, "end": 0.5, "text": "hello"},
         ])
         self.assertEqual(stored.get("words"), words)
 
