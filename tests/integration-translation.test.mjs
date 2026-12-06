@@ -61,6 +61,7 @@ const SEGMENTS = [
  */
 function createContentScript({
   answers = [], storage = new Map(), cfg: cfgOverrides = {}, onGet = null, asrStart = null,
+  asrResume = null,
   noCaptions = false,
   serialize = false,
 } = {}) {
@@ -192,6 +193,7 @@ function createContentScript({
       configure() {}, currentJob: () => null, stop() {}, cancel: async () => ({}),
       owner: () => null,
       start: asrStart || (async () => ({ outcome: 'missing' })),
+      resume: asrResume || (async () => ({ outcome: 'missing' })),
     },
     fmt: {
       notesToMarkdown: () => '', toSrt: () => '', toTxt: () => '',
@@ -898,6 +900,65 @@ describe('manual caption loading with no caption track', () => {
 
     assert.equal(starts, 0);
     assert.ok(app.statusTexts().some((t) => t.includes('获取失败：此视频没有字幕轨')));
+  });
+});
+
+describe('stale ASR markers from a dead session', () => {
+  const staleRecord = (job) => ({
+    schemaVersion: 2, title: 'A Video',
+    source: { kind: 'youtube', provider: 'youtube', model: '',
+      segments: [], sourceHash: 'h', status: 'missing', trackLang: '', trackName: '' },
+    translations: {}, notes: {},
+    activeJob: job,
+    lastAccessedAt: Date.now(), updatedAt: Date.now(),
+  });
+
+  it('a never-submitted marker is cleared and a fresh job starts instead of resuming a ghost', async () => {
+    const storage = new Map();
+    storage.set('dta:vid0000000A', staleRecord({
+      kind: 'asr', jobId: 'deadbeef1234', status: 'queued',
+      submitted: false, ownerId: 'old-owner', updatedAt: Date.now() - 60000,
+    }));
+    let starts = 0, resumes = 0;
+    const app = createContentScript({
+      noCaptions: true, storage,
+      cfg: { autoAsr: true, autoLoad: true },
+      asrStart: async () => { starts += 1; return { outcome: 'missing' }; },
+      asrResume: async () => { resumes += 1; return { outcome: 'missing' }; },
+    });
+    await waitForInit(app);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    assert.equal(resumes, 0, 'a marker that was never submitted must not be resumed');
+    assert.equal(starts, 1, 'a fresh job starts instead');
+    const record = storage.get('dta:vid0000000A');
+    assert.equal(record.activeJob?.jobId ?? null, null,
+      'the stale marker was dropped from the cache record');
+  });
+
+  it('a resume the service forgot is re-submitted as a fresh job', async () => {
+    const storage = new Map();
+    storage.set('dta:vid0000000A', staleRecord({
+      kind: 'asr', jobId: 'lostjob123456', status: 'queued',
+      submitted: true, ownerId: 'owner-1', updatedAt: Date.now(),
+    }));
+    const starts = [];
+    let resumes = 0;
+    const app = createContentScript({
+      noCaptions: true, storage,
+      cfg: { autoAsr: true, autoLoad: true },
+      asrStart: async (opts) => { starts.push(opts.jobId); return { outcome: 'missing' }; },
+      asrResume: async () => { resumes += 1; return { outcome: 'missing' }; },
+    });
+    await waitForInit(app);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    assert.equal(resumes, 1, 'the stale marker was resumed first');
+    assert.equal(starts.length, 1, 'and then a FRESH job was submitted');
+    assert.notEqual(starts[0], 'lostjob123456',
+      'the fresh job gets its own new id, not the dead one');
+    assert.ok(app.statusTexts().some((t) => t.includes('重新提交')),
+      'the panel says the job is being re-submitted');
   });
 });
 

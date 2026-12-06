@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.3 - 2026-12-06
+
+- Stale ASR markers from a dead session no longer stall a video forever: never-submitted markers are cleared on sight, and a resume the service forgot is re-submitted as a fresh job automatically.
+
 ## 0.11.2 - 2026-12-06
 
 - Punctuation-based re-segmentation for providers that return whole chunks without word timing (SenseVoice): long chunks are split at sentence breaks with proportional timing — verified live (2 → 400 readable lines on a 27-minute video).

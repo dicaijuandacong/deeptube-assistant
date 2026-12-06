@@ -673,11 +673,14 @@ window.DTA = window.DTA || {};
     if (!isVideoCurrent(generation, vid)) return;
     if (!state.sourceReady) DTA.panel.setVideoMeta("读取视频信息…", "");
     // A pending marker whose submission never happened (the page died in
-    // that window) would block the video forever: a marker without a job id
-    // that is older than one poll interval is dead and gets dropped.
-    const deadMarker = cached?.activeJob?.kind === "asr" && !cached.activeJob.jobId &&
-      Date.now() - (cached.activeJob.updatedAt || cached.activeJob.startedAt || 0) >
-        pollIntervalMs();
+    // that window) would block the video forever: a marker without a job id,
+    // or one whose ASR_START never completed (`submitted: false`), that is
+    // older than one poll interval is dead and gets dropped.
+    const markerAge = Date.now() -
+      (cached?.activeJob?.updatedAt || cached?.activeJob?.startedAt || 0);
+    const deadMarker = cached?.activeJob?.kind === "asr" &&
+      (!cached.activeJob.jobId || cached.activeJob.submitted === false) &&
+      markerAge > pollIntervalMs();
     if (deadMarker && isVideoCurrent(generation, vid)) {
       const marker = cached.activeJob;
       await setActiveJob(makeContext(), null, { id: marker.ownerId, jobId: null });
@@ -1047,6 +1050,9 @@ window.DTA = window.DTA || {};
     let jobFailed = false;
     // The job to continue after a service restart (the same job id).
     let restart = null;
+    // A resume the service no longer knows: re-submit as a fresh job
+    // instead of leaving the page stuck on the "starting" message forever.
+    let restartFresh = false;
     busy("asr", true, ctx);
     DTA.panel.setStatus("subs", opts.jobId ? "恢复本地转写任务…" : "提交本地转写任务…");
     try {
@@ -1122,8 +1128,11 @@ window.DTA = window.DTA || {};
           translateAll({ silent: true });
         }
       } else if (outcome.outcome === "missing") {
-        // The stale marker is already dropped and the panel offers a new job.
+        // The stale marker is already dropped by the controller. A resume
+        // must not settle on the "starting" message forever: the service
+        // forgot this job, so re-submit a FRESH one (new id) instead.
         jobSettled = true;
+        restartFresh = Boolean(opts.jobId);
       } else if (outcome.outcome === "cancelled") {
         // The service cancelled the job (another tab, another client).
         jobSettled = true;
@@ -1193,6 +1202,10 @@ window.DTA = window.DTA || {};
     if (restart) {
       // The marker survived: the SAME job continues at the service.
       await localAsr({ silent: true, restart: true, jobId: restart.jobId, ownerId: restart.ownerId });
+    } else if (restartFresh) {
+      // The service forgot the resumed job — start over with a new id.
+      DTA.panel.setStatus("subs", "转写任务已丢失 → 重新提交…");
+      await localAsr({ silent: true });
     }
   }
   /**

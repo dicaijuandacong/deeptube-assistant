@@ -4,7 +4,7 @@ YouTube 视频打开后，字幕自动出现在右侧。优先用 YouTube 原字
 
 **无会员、无订阅、无第三方中转。** 翻译、笔记和云端转写使用你自己的 OpenAI 兼容 API；本机转写使用 faster-whisper + NVIDIA CUDA。
 
-当前版本：**0.11.2** ｜ 许可证：MIT ｜ 平台：Windows + Chrome/Chromium（MV3）
+当前版本：**0.11.3** ｜ 许可证：MIT ｜ 平台：Windows + Chrome/Chromium（MV3）
 
 ## 功能
 
