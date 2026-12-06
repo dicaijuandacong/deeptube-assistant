@@ -408,8 +408,9 @@ class ServiceJobTests(unittest.TestCase):
                     str(source), "siliconflow", "sk-SECRET", "", 5, job,
                     store=self.store, job_id=job_id)
 
-        # the in-flight chunk finished, no further chunk was scheduled
-        self.assertEqual(posted, ["chunk-0000.mp3"])
+        # chunks already in flight finished; nothing BEYOND the parallel
+        # window was ever scheduled after the cancel landed.
+        self.assertNotIn("chunk-0002.mp3", posted)
         self.assertEqual(self.store.get(job_id)['status'], 'cancelled')
 
     def test_cloud_run_never_persists_the_api_key(self):
@@ -573,9 +574,10 @@ class ServiceJobTests(unittest.TestCase):
             with mock.patch.object(self.service, 'download_audio',
                                    return_value=(str(source), "t", 5)):
                 self.service.process_job(job_id)
-        # the in-flight chunk finished, no further chunk was scheduled and the
-        # durable status stayed cancelled (the worker's own write cannot undo it)
-        self.assertEqual(posted, ["chunk-0000.mp3"])
+        # chunks already in flight finished; nothing BEYOND the parallel
+        # window was scheduled, and the durable status stayed cancelled
+        # (the worker's own write cannot undo it)
+        self.assertNotIn("chunk-0002.mp3", posted)
         self.assertEqual(self.store.get(job_id)['status'], 'cancelled')
         self.assertEqual(self.service.JOBS[job_id]['status'], 'cancelled')
         self.assertNotIn('api_key', self.service.JOBS[job_id])

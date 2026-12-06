@@ -48,29 +48,28 @@ class SmartEngineTests(unittest.TestCase):
         self.assertEqual(job["mode"], "local")
         self.assertEqual(asr_worker.JOB_QUEUE.qsize(), 1)
 
-    def test_smart_picks_the_free_engine_before_the_fast_one(self):
+    def test_smart_picks_the_fast_engine_before_the_quality_one(self):
         job_id = asr_worker.new_job(WATCH, "smart", "", "", engines={
             "groq": "gsk-G", "openai": "sk-O", "siliconflow": "sk-S",
         })
         job = asr_worker.JOBS[job_id]
-        self.assertEqual(job["provider"], "siliconflow")
+        self.assertEqual(job["provider"], "groq")
         self.assertEqual(job["mode"], "cloud")
         self.assertEqual(asr_worker.CLOUD_QUEUE.qsize(), 1)
-        self.assertEqual([p for p, _ in job["engine_chain"]], ["groq", "openai"])
+        self.assertEqual([p for p, _ in job["engine_chain"]], ["siliconflow", "openai"])
 
     def test_a_failing_engine_switches_to_the_next_one(self):
         job_id = asr_worker.new_job(WATCH, "smart", "", "", engines={
-            "siliconflow": "sk-S", "groq": "gsk-G",
+            "groq": "gsk-G", "siliconflow": "sk-S",
         })
         switches = []
 
         def fake_cloud(path, provider, api_key, model, duration, job,
                        store=None, job_id=None):
             switches.append(provider)
-            if provider == "siliconflow":
+            if provider == "groq":
                 from DeepTubeAssistant.asr_cloud import CloudError
-                raise CloudError("siliconflow HTTP 401: bad key", status_code=401,
-                                 retryable=False)
+                raise CloudError("groq HTTP 429: free tier exhausted", status_code=429)
             job.update(words=[])
             return [{"start": 0, "end": 1, "text": "好"}] * 3
 
@@ -81,20 +80,20 @@ class SmartEngineTests(unittest.TestCase):
                                   side_effect=AssertionError("local must not run")):
             asr_worker.process_job(job_id)
 
-        self.assertEqual(switches, ["siliconflow", "groq"])
+        self.assertEqual(switches, ["groq", "siliconflow"])
         record = self.store.get(job_id)
-        self.assertEqual(record["provider"], "groq")
+        self.assertEqual(record["provider"], "siliconflow")
         self.assertEqual(record["status"], "done")
-        self.assertIn("改用 groq", record["message"])
+        self.assertIn("改用 siliconflow", record["message"])
 
     def test_client_error_on_the_last_engine_fails_without_local(self):
         job_id = asr_worker.new_job(WATCH, "smart", "", "", engines={
-            "siliconflow": "sk-S",
+            "openai": "sk-O",
         })
 
         def fake_cloud(*args, **kwargs):
             from DeepTubeAssistant.asr_cloud import CloudError
-            raise CloudError("siliconflow HTTP 401: bad key", status_code=401,
+            raise CloudError("openai HTTP 401: bad key", status_code=401,
                              retryable=False)
 
         with mock.patch.object(asr_worker, "download_audio",
@@ -125,7 +124,7 @@ class SmartEngineTests(unittest.TestCase):
         self.assertNotIn("SECRET-A", raw)
         self.assertNotIn("SECRET-B", raw)
         self.assertNotIn("engine_chain", raw)
-        self.assertEqual(json.loads(raw)["provider"], "siliconflow")
+        self.assertEqual(json.loads(raw)["provider"], "groq")
 
 
 if __name__ == "__main__":

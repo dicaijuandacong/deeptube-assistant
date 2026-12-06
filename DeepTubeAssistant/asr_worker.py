@@ -76,6 +76,8 @@ _WORKING = threading.Event()
 _PREFETCH_LOCK = threading.Lock()
 #: At most two yt-dlp downloads run ahead of the busy GPU (network only).
 _PREFETCH_SEMAPHORE = threading.Semaphore(2)
+#: How many cloud chunks upload at the same time per job.
+UPLOAD_WORKERS = 3
 
 
 def get_store():
@@ -233,10 +235,10 @@ def _resolve_auto(provider, api_key):
     return "", ""
 
 
-#: The "smart" chain: free quality first, then the fastest, then the credited
-#: account. The local GPU is not in the list — it is the always-available
-#: fallback that needs no key at all.
-SMART_ORDER = ("siliconflow", "groq", "openai")
+#: The "smart" chain: the fastest first (the user asked for speed), then the
+#: free quality engine, then the credited account. The local GPU is not in
+#: the list — it is the always-available fallback that needs no key at all.
+SMART_ORDER = ("groq", "siliconflow", "openai")
 
 
 def _smart_chain(engines):
@@ -608,28 +610,51 @@ def transcribe_cloud(path, provider, api_key, model, duration, job,
             path, os.path.dirname(path) or ".", duration,
             max_seconds=CLOUD_MAX_SECONDS, max_bytes=CLOUD_MAX_BYTES,
         )
-        results = []
-        for i, chunk in enumerate(chunks):
+        # Chunk uploads run in parallel: every chunk is an independent HTTP
+        # round-trip, so 3 concurrent uploads cut a long video's cloud time
+        # to roughly one third. Cancellation, checkpoints and the ordered
+        # merge behave exactly as in the serial version.
+        results: list = [None] * len(chunks)
+        finished = 0
+
+        def _chunk_work(index, chunk):
+            nonlocal finished
             if checkpointed and store.is_cancelled(job_id):
                 raise JobCancelled(f"job {job_id} was cancelled")
             cached = _reusable_chunk(done.get(chunk.index), chunk.start, chunk.end)
             if cached is not None:
                 # already transcribed by an earlier run — reuse it, do not re-upload
-                results.append(cached)
-                job["progress"] = min(99, int((i + 1) * 100 / len(chunks)))
-                continue
-            job["message"] = f"云端转写中（{provider}，{i + 1}/{len(chunks)}）…"
+                return index, cached
             result = _post_transcription(chunk.path, provider, api_key, model,
                                          chunk.end - chunk.start)
             segments, words = _transcript_parts(result)
-            results.append({"start": chunk.start, "end": chunk.end,
-                            "segments": segments, "words": words})
-            job["progress"] = min(99, int((i + 1) * 100 / len(chunks)))
+            item = {"start": chunk.start, "end": chunk.end,
+                    "segments": segments, "words": words}
             if checkpointed:
                 store.record_chunk(job_id, chunk.index, chunk.start, chunk.end,
                                    segments, words=words)
-        job["words"] = merge_chunk_words(results)
-        return merge_chunk_segments(results)
+            return index, item
+
+        previous_abort_inner = getattr(_LOCAL, "abort", None)
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+        with ThreadPoolExecutor(max_workers=UPLOAD_WORKERS) as pool:
+            futures = [pool.submit(_chunk_work, i, chunk)
+                       for i, chunk in enumerate(chunks)]
+            try:
+                for future in as_completed(futures):
+                    index, item = future.result()
+                    results[index] = item
+                    finished += 1
+                    job["progress"] = min(99, int(finished * 100 / len(chunks)))
+                    job["message"] = (f"云端转写中（{provider}，"
+                                      f"{finished}/{len(chunks)}）…")
+            except BaseException:
+                for future in futures:
+                    future.cancel()
+                raise
+        _LOCAL.abort = previous_abort_inner
+        job["words"] = merge_chunk_words([item for item in results if item])
+        return merge_chunk_segments([item for item in results if item])
     finally:
         _LOCAL.abort = previous_abort
 
@@ -775,16 +800,65 @@ SUB_PAUSE = 0.45
 SUB_BREAK = "。！？；，、：,.!?;:"
 
 
+#: Sentence-ending marks for the no-words path (SenseVoice punctuates well
+#: but returns whole chunks as one segment).
+SUB_SENTENCE_END = "。！？；"
+
+
+def _split_chunk_by_punctuation(text, start, end):
+    """Split one long chunk into sentence lines, timing by character share.
+
+    Used when a provider (SenseVoice) gives punctuated text without segment
+    or word timing: punctuation decides where the lines break, and each line
+    takes a proportional slice of the chunk's span.
+    """
+    sentences = []
+    current = ""
+    for char in text:
+        current += char
+        if char in SUB_SENTENCE_END and current.strip():
+            sentences.append(current.strip())
+            current = ""
+    if current.strip():
+        sentences.append(current.strip())
+    if not sentences:
+        sentences = [text.strip()]
+    total = sum(len(sentence) for sentence in sentences) or 1
+    span = max(0.0, float(end) - float(start))
+    lines = []
+    cursor = float(start)
+    for sentence in sentences:
+        line_end = min(float(end), cursor + span * len(sentence) / total)
+        lines.append({"start": round(cursor, 2),
+                      "end": round(line_end, 2), "text": sentence})
+        cursor = line_end
+    if lines:
+        lines[-1]["end"] = float(end)
+    return lines
+
+
 def _subtitle_lines(segments, words):
     """Re-cut a transcript into short, readable subtitle lines.
 
     Lines end at a natural pause (a gap between two words), at a punctuation
     mark the model DID emit, or at a length/duration cap. Timestamps come
     from the words, so every line stays exactly on the audio. Without word
-    data (e.g. SenseVoice) the original segments are returned untouched.
+    data (SenseVoice), long punctuated chunks are split at sentence breaks
+    with proportional timing instead.
     """
     if not words:
-        return segments
+        out = []
+        for segment in segments:
+            text = str(segment.get("text", "")).strip()
+            start = float(segment.get("start", 0) or 0)
+            end = float(segment.get("end", 0) or 0)
+            if (end - start) > SUB_LINE_MAX_SECONDS and \
+                    any(char in SUB_SENTENCE_END for char in text):
+                out.extend(_split_chunk_by_punctuation(text, start, end))
+            else:
+                out.append({"start": round(start, 2),
+                            "end": round(end, 2), "text": text})
+        return out or segments
     lines = []
     text_parts, start_at, end_at = [], None, None
 

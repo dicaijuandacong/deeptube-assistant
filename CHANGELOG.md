@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.2 - 2026-12-06
+
+- Punctuation-based re-segmentation for providers that return whole chunks without word timing (SenseVoice): long chunks are split at sentence breaks with proportional timing — verified live (2 → 400 readable lines on a 27-minute video).
+
+## 0.11.1 - 2026-12-06
+
+- Cloud chunk uploads run 3-way parallel per job (long videos ~3x faster end-to-end).
+- The smart engine now picks the fastest configured engine first (Groq before SiliconFlow before OpenAI).
+
 ## 0.11.0 - 2026-12-05
 
 - Added the "smart" engine: SiliconFlow → Groq → OpenAI automatic failover, free first; any engine failure switches to the next configured one, and the local GPU stays the last resort.

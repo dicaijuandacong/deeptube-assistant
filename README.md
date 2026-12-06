@@ -1,130 +1,107 @@
 # DeepTube Assistant
 
-一个自建的 Chrome / Chromium 扩展：打开 YouTube 视频后，自动在侧栏显示字幕。优先使用 YouTube 原字幕；没有字幕轨时，自动使用本机 GPU 或你配置的云端 Whisper 服务转写。
+YouTube 视频打开后，字幕自动出现在右侧。优先用 YouTube 原字幕；没有字幕轨时，自动用你配置的本机 GPU 或云端 Whisper 服务转写。
 
 **无会员、无订阅、无第三方中转。** 翻译、笔记和云端转写使用你自己的 OpenAI 兼容 API；本机转写使用 faster-whisper + NVIDIA CUDA。
 
-当前版本：**0.11.0**
+当前版本：**0.11.2** ｜ 许可证：MIT ｜ 平台：Windows + Chrome/Chromium（MV3）
 
-## 主要功能
+## 功能
 
 - **0 点击自动字幕**：缓存 → YouTube 原字幕 → 当前转写引擎，自动选择。
-- **本机 GPU 转写**：默认 faster-whisper `large-v3-turbo`（模型别名 `turbo`），支持词级时间戳。
-- **云端转写**：Groq、OpenAI、SiliconFlow；长音频按 15 分钟 / 20 MB 分片并合并时间戳。
-- **智能引擎**：硅基流动（免费）→ Groq（最快）→ OpenAI 自动切换，任一引擎失败自动改用下一个；本地 GPU 永远是最后兜底。
-- **GPU 保护**：模型按需加载，闲置 10 分钟自动卸载释放显存；平时不占卡。
-- **并行车道**：云端转写与本机 GPU 同时运行、互不排队；「自动」引擎在 GPU 忙时把新任务即时送上 Groq。
-- **排队预下载**：GPU 转写期间，排队任务的音轨已在后台下载完成，GPU 一空立刻开转。
-- **断点续跑与去重**：刷新、SPA 导航、多标签页和不同客户端 job ID 不会重复转写同一活动任务。
-- **双语字幕与侧栏**：大字号悬浮字幕、可搜索字幕列表、点击时间轴跳转。
-- **AI 翻译与完整视频笔记**：缓存优先、漏行补发、长视频分段生成与汇总。
+- **智能引擎链**：Groq（最快）→ 硅基流动（免费·中文强）→ OpenAI（自付额度），任一引擎失败自动改用下一个；本地 GPU 永远是最后兜底。
+- **本机 GPU 转写**：faster-whisper `large-v3-turbo`，支持词级时间戳；模型按需加载、闲置 10 分钟自动卸载（保护小显存显卡）。
+- **云端转写**：Groq / OpenAI / 硅基流动；长音频按 15 分钟 / 20 MB 分片，**3 片并行上传**并合并时间戳。
+- **断句与标点**：词级时间戳按自然停顿切句；SenseVoice 整段输出按标点切句并按比例分配时间。
+- **断点续跑与去重**：刷新、SPA 导航、多标签页不会重复转写同一活动任务。
+- **双语字幕与侧栏**：大字号悬浮字幕、可搜索字幕列表、点击时间轴跳转；AI 翻译与完整视频笔记（缓存优先）。
 - **导出**：SRT、双语 SRT、TXT、Markdown。
 
-## 安装扩展
+## 快速开始
 
-1. 下载本仓库并解压，或在仓库根目录执行 `git clone`。
-2. 打开 `chrome://extensions`，开启 **开发者模式**。
-3. 点击 **加载已解压的扩展程序**，选择本仓库中的 `DeepTubeAssistant` 文件夹。
-4. 打开扩展设置，按需填写翻译 / 笔记 API。Key 只保存在本机 `chrome.storage.local`。
+### 1. 安装扩展
 
-如果你使用其他 Tubelator 类字幕扩展，建议暂时停用，避免字幕浮层重叠。
+1. 克隆或下载本仓库。
+2. 打开 `chrome://extensions`，开启**开发者模式**。
+3. **加载已解压的扩展程序**，选择本仓库中的 `DeepTubeAssistant` 文件夹。
+4. 打开扩展设置，填写转写引擎 Key（见下）。
 
-## 本机 GPU 转写（无字幕视频）
+### 2. 配置转写引擎（推荐「智能」）
 
-### 环境要求
+| 引擎 | Key 来源 | 费用 | 特点 |
+| --- | --- | --- | --- |
+| 硅基流动 SenseVoice | [siliconflow.cn](https://cloud.siliconflow.cn) 注册 → API Keys | **免费** | 中文最强，整段输出由插件按标点切句 |
+| Groq | [console.groq.com](https://console.groq.com) | 免费层约 8 小时音频/天（之后 $0.04/时） | **最快**（数十倍实时速度） |
+| OpenAI | [platform.openai.com](https://platform.openai.com) | $0.36/时 | 质量好、有赠送额度时划算 |
 
-- Windows
-- NVIDIA 显卡及驱动
-- [uv](https://docs.astral.sh/uv/)
-- `yt-dlp` 与 `ffmpeg` 在 PATH 中
+设置页里每个引擎各有独立 Key 框；选「智能」后，服务按上表顺序自动切换，失败自动换下一个。
 
-可使用：
+### 3. 本机 GPU 转写（可选，无字幕视频兜底）
+
+需要 Windows + NVIDIA 显卡 + `uv` + `yt-dlp` + `ffmpeg`：
 
 ```powershell
 winget install astral-sh.uv yt-dlp.yt-dlp FFmpeg
-```
-
-### 初始化并启动
-
-在**仓库根目录**执行：
-
-```powershell
 powershell -ExecutionPolicy Bypass -File scripts\setup_asr_runtime.ps1
 ```
 
-脚本会创建 `runtime\asr-venv`、安装依赖、执行 CUDA 冒烟检查，并配置启动脚本。不会读取或写入 API Key。
+脚本会创建 `runtime\asr-venv`、安装依赖、跑 CUDA 冒烟检查并配置启动脚本（不读取/写入任何 Key）。之后：
 
-之后可双击 `DeepTubeAssistant\start_asr.bat`，或使用安装脚本生成的 `DeepTubeASR.vbs` 开机自启。
+- 手动：`DeepTubeAssistant\start_asr.bat`
+- 开机自启：安装脚本生成的 `DeepTubeASR.vbs`
+- 健康检查：`curl.exe --noproxy "*" http://127.0.0.1:8767/health`
 
-健康检查：
+### 4. 使用
 
-```powershell
-curl.exe --noproxy "*" http://127.0.0.1:8767/health
-```
-
-应看到 `ok: true`、`model: "turbo"`、`device: "cuda"`、`modelLoaded: true`。
-
-### 常用环境变量
-
-| 变量 | 默认值 | 用途 |
-| --- | --- | --- |
-| `DTA_ASR_MODEL` | `turbo` | 本机 faster-whisper 模型 |
-| `DTA_ASR_PROXY` | `http://127.0.0.1:10809` | 下载与云端上传代理；空串表示直连 |
-| `DTA_ASR_JOBS_DIR` | 系统临时目录下的 `dt_asr/jobs` | 任务检查点 |
-| `DTA_ASR_PORT` | `8767` | 本机服务端口，通常只在测试中修改 |
-
-## 使用
-
-正常使用时不需要点击按钮：
-
-1. 打开视频，侧栏自动出现。
-2. 有字幕轨时，直接显示 YouTube 原字幕。
-3. 无字幕轨时，自动开始当前引擎的原声转写并显示真实进度。
-4. 已处理过的视频优先从缓存恢复，不重复请求。
-5. 翻译是否自动执行，沿用扩展中的 `autoTranslate` 设置。
-
-手动模式：在设置中关闭“打开视频自动加载字幕”（`autoLoad`）。`autoAsr` 单独控制无字幕回退。
+打开视频即可——侧栏自动出现字幕。关闭「打开视频自动加载字幕」（`autoLoad`）可恢复手动模式；`autoAsr` 单独控制无字幕回退。
 
 ## 隐私与安全
 
-- 翻译 / 笔记 API Key 仅存储在本机扩展存储中。
-- 本机 ASR 服务仅监听 `127.0.0.1`，校验 Origin、Host 和 YouTube watch URL。
-- 云端 ASR Key 只保存在任务内存中，不写入 `job.json` 或日志。
-- 缓存与任务检查点保存在本机，不包含在此公开仓库中。
-- `runtime/`、测试输出、临时文件、日志和本地密钥均被 `.gitignore` 排除。
+- 所有 API Key 只存在本机 `chrome.storage.local`；云端 ASR Key 只在任务内存中，不写盘、不进日志。
+- 本机 ASR 服务仅监听 `127.0.0.1`，校验 Origin / Host / YouTube watch URL。
+- 缓存与任务检查点保存在本机临时目录，不在此仓库中。
+- `.gitignore` 排除 runtime、密钥、日志与临时产物。
+
+## 架构
+
+```text
+Chrome 扩展 (MV3)
+├─ content/            面板、字幕浮层、缓存、0 点击流程
+├─ sw.js               唯一 AI/ASR 出口（host_permissions）
+└─ options/popup       设置页（三引擎 Key）与控制中心
+
+本机服务 asr_service.py（127.0.0.1:8767）
+├─ GPU 车道 ×1         本地 faster-whisper（串行，6G 显存安全）
+├─ 云端车道 ×2         Groq / OpenAI / 硅基流动，不与 GPU 排队
+├─ 分片并行上传 ×3     15 分钟/20MB 切片，完成即落检查点
+└─ 引擎链              失败自动换引擎；401 链路尾报错不落本地
+```
 
 ## 测试
 
-JavaScript（仅需 Node.js）：
-
 ```bash
+# JavaScript（Node.js）
 node --test tests/*.test.mjs
-```
 
-当前结果：**169 项通过**。
-
-Python（使用安装脚本创建的运行环境，且需要 `ffmpeg`）：
-
-```powershell
+# Python（先跑 scripts\setup_asr_runtime.ps1，或准备兼容解释器 + ffmpeg）
 runtime\asr-venv\Scripts\python.exe -X utf8 -B -m unittest discover -s tests -p "test_asr_*.py"
 ```
 
-当前结果：**154 项通过**。
+当前结果：**Python 160 项通过，Node 169 项通过**。
 
-真实可用性仍取决于 YouTube 下载、网络、各云端 provider 的额度与兼容性。方言识别准确率需要使用对应样本另行验收。
+## 已知限制
 
-## 项目结构
+- 真实可用性取决于 YouTube 下载、网络、各云端额度与风控。
+- 硅基流动 SenseVoice 无词级时间戳：整段文本按标点切句，时间为**按比例估算**（不是逐词真值）。
+- 方言识别准确率因引擎而异，请用对应样本实测。
+- Groq 与本地默认同为 turbo 系模型；追求更高中文质量时建议优先硅基流动。
 
-```text
-DeepTubeAssistant/       Chrome 直接加载的扩展
-  manifest.json
-  content/              侧栏、字幕、缓存、翻译与任务控制
-  options/ popup/       设置页与工具栏控制中心
-  asr_*.py              本机 ASR 服务
-scripts/                独立 ASR 运行环境安装脚本
- tests/                 Node 与 Python 单元 / 集成测试
-```
+## 路线图
 
-## 说明
+- 多模型本地支持（large-v3 / distil 系列切换）
+- 逐词高亮与快捷键
+- 更多平台适配（B 站等）
 
-这是独立实现的工具，不隶属于 YouTube、Google 或 Tubelator。请遵守所在地区的法律、视频平台条款及内容版权要求。
+## 许可证
+
+MIT。独立实现的工具，不隶属于 YouTube、Google 或 Tubelator。请遵守所在地区的法律、视频平台条款及内容版权要求。

@@ -44,9 +44,31 @@ class SubtitleLineTests(unittest.TestCase):
         for line in lines:
             self.assertLessEqual(line["end"] - line["start"], 7.5)
 
-    def test_without_words_the_segments_stay_untouched(self):
+    def test_without_words_and_no_punctuation_the_segments_stay(self):
         segments = [{"start": 0, "end": 30, "text": "一段很长的没有词数据的文本"}]
         self.assertEqual(asr_worker._subtitle_lines(segments, []), segments)
+
+    def test_a_long_punctuated_chunk_is_split_at_sentence_breaks(self):
+        # SenseVoice returns a whole 15-minute chunk as ONE segment with good
+        # punctuation. It must become sentence lines with proportional timing.
+        text = "大家好，欢迎回来。今天我们来聊聊中国经济。首先看官方数据。"
+        segments = [{"start": 900.0, "end": 1800.0, "text": text}]
+        lines = asr_worker._subtitle_lines(segments, [])
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(lines[0]["text"], "大家好，欢迎回来。")
+        self.assertEqual(lines[0]["start"], 900.0)
+        self.assertEqual(lines[-1]["end"], 1800.0)
+        # proportional timing: longer sentences get more time, contiguous spans
+        self.assertAlmostEqual(lines[0]["end"], lines[1]["start"], places=2)
+        self.assertAlmostEqual(lines[1]["end"], lines[2]["start"], places=2)
+        span1 = lines[0]["end"] - lines[0]["start"]
+        span2 = lines[1]["end"] - lines[1]["start"]
+        self.assertGreater(span2, span1)  # second sentence is longer
+
+    def test_a_short_punctuated_segment_is_not_fragmented(self):
+        segments = [{"start": 0, "end": 3, "text": "好的，谢谢。"}]
+        lines = asr_worker._subtitle_lines(segments, [])
+        self.assertEqual(lines, [{"start": 0.0, "end": 3.0, "text": "好的，谢谢。"}])
 
     def test_the_completion_message_reports_the_new_line_count(self):
         job = {"status": "done", "message": "完成（groq 云端）：2 段",
