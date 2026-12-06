@@ -87,7 +87,15 @@ node --test tests/*.test.mjs
 runtime\asr-venv\Scripts\python.exe -X utf8 -B -m unittest discover -s tests -p "test_asr_*.py"
 ```
 
-当前结果：**Python 160 项通过，Node 169 项通过**。
+当前结果：**Python 160 项通过，Node 171 项通过**。
+
+发布前总闸（每次发版/推送前必跑）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\ship_gate.ps1
+```
+
+三道关卡依次通过才允许发版：Node 扩展测试 → Python ASR 测试 → 敏感信息扫描（Key / 个人路径不得入库）。任一失败会打印具体失败的测试名并终止。
 
 ## 已知限制
 
