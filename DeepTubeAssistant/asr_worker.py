@@ -127,6 +127,41 @@ _preload_cuda_dlls()
 _MODEL = None
 _MODEL_LOCK = threading.Lock()
 _DEVICE = "cpu"
+#: GPU protection: when no local job has touched the model for this long it
+#: is unloaded and the (small) card's memory is given back to the system.
+_MODEL_IDLE_SECONDS = 10 * 60
+_LAST_LOCAL_ACTIVE = time.time()
+
+
+def _note_local_activity():
+    """A local job is using (or about to use) the GPU right now."""
+    global _LAST_LOCAL_ACTIVE
+    _LAST_LOCAL_ACTIVE = time.time()
+
+
+def maybe_unload_model():
+    """Free the GPU when the whisper model has been idle for a while.
+
+    The card is small (6 GB) and shared with everything else the user runs;
+    an unused model must not squat its memory. A running job blocks the
+    unload, and the next local job simply loads the model again.
+    """
+    global _MODEL, _DEVICE
+    with _MODEL_LOCK:
+        if _MODEL is None or _WORKING.is_set():
+            return False
+        if time.time() - _LAST_LOCAL_ACTIVE < _MODEL_IDLE_SECONDS:
+            return False
+        _MODEL = None
+        _DEVICE = "cpu"
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:  # noqa: BLE001 — releasing memory is best effort
+            pass
+        print("[asr] idle: whisper model unloaded, GPU memory released")
+        return True
 
 
 def get_model():
@@ -196,6 +231,33 @@ def _resolve_auto(provider, api_key):
     if api_key and gpu_busy:
         return "groq", api_key
     return "", ""
+
+
+#: The "smart" chain: free quality first, then the fastest, then the credited
+#: account. The local GPU is not in the list — it is the always-available
+#: fallback that needs no key at all.
+SMART_ORDER = ("siliconflow", "groq", "openai")
+
+
+def _smart_chain(engines):
+    """The configured cloud engines, cheapest-first, as (provider, key) pairs."""
+    chain = [(str(p), k) for p, k in (engines or {}).items()
+             if p in CLOUD_ASR and isinstance(k, str) and k]
+    order = {name: index for index, name in enumerate(SMART_ORDER)}
+    return sorted(chain, key=lambda pair: order.get(pair[0], len(order)))
+
+
+def _resolve_smart(provider, api_key, engines):
+    """Make the "smart" engine concrete: the first configured cloud engine
+    wins, the rest stay on the job as an in-memory failover chain (their keys
+    never reach the disk). Without any cloud key the job stays local."""
+    if provider != "smart":
+        return provider, api_key, []
+    chain = _smart_chain(engines)
+    if not chain:
+        return "", "", []
+    first, *rest = chain
+    return first[0], first[1], rest
 
 
 def _enqueue(job_id, mode):
@@ -320,7 +382,7 @@ def _sweep_jobs():
             get_store().forget(job_id)  # release the remembered key
 
 
-def new_job(url, provider="", api_key="", model="", job_id=None):
+def new_job(url, provider="", api_key="", model="", job_id=None, engines=None):
     """Register a job and persist its checkpoint.
 
     The API key stays in the in-memory payload only — the durable
@@ -331,8 +393,12 @@ def new_job(url, provider="", api_key="", model="", job_id=None):
     the chunks that were already transcribed are not uploaded a second time.
     A job id that belongs to a different URL or provider is never reused —
     its chunk cache belongs to another video.
+
+    ``engines`` maps cloud providers to their keys for the "smart" chain;
+    like the API key it lives in memory only and never reaches the disk.
     """
     provider, api_key = _resolve_auto(provider, api_key)
+    provider, api_key, smart_chain = _resolve_smart(provider, api_key, engines)
     store = get_store()
     with _JOB_LOCK:
         if job_id:
@@ -369,6 +435,7 @@ def new_job(url, provider="", api_key="", model="", job_id=None):
                     store.set_secret(job_id, api_key)
                     JOBS[job_id] = _job_payload(job_id, url, provider, api_key,
                                                 model, record)
+                    JOBS[job_id]["engine_chain"] = list(smart_chain)
                     _enqueue(job_id, _job_mode(provider, api_key))
                     return job_id
                 # a different source: the chunk cache belongs to another
@@ -387,6 +454,7 @@ def new_job(url, provider="", api_key="", model="", job_id=None):
         job_id = record["id"]
         store.update(job_id, mode=_job_mode(provider, api_key))
         JOBS[job_id] = _job_payload(job_id, url, provider, api_key, model, record)
+        JOBS[job_id]["engine_chain"] = list(smart_chain)
         _enqueue(job_id, _job_mode(provider, api_key))
         _sweep_jobs()
         return job_id
@@ -627,6 +695,7 @@ def download_audio(url, job_dir):
 
 
 def transcribe(path, duration, job, store=None, job_id=None):
+    _note_local_activity()  # the GPU is about to be used — block the reaper
     model = get_model()
     total = duration or 0
 
@@ -805,42 +874,66 @@ def process_job(job_id):
         job["message"] = "加载模型…"
         store.update(job_id, status="transcribing", title=title,
                      duration=duration, message=job["message"])
-        if job.get("provider") in CLOUD_ASR and api_key:
-            try:
-                job["segments"] = transcribe_cloud(
-                    audio, job["provider"], api_key, job.get("model"), duration, job,
-                    store=store, job_id=job_id,
-                )
-            except JobCancelled:
-                job["status"] = "cancelled"
-                job["message"] = "已取消"
-                store.update(job_id, status="cancelled", message=job["message"])
-                job.pop("api_key", None)
-                print(f"[asr] cancelled {job_id}")
-                return
-            except Exception as e:  # noqa: BLE001 — cloud failed
-                if _is_client_error(e):
-                    # A wrong key or a malformed request cannot be fixed by
-                    # the local GPU. Fail with an actionable message instead
-                    # of silently burning a full local transcription.
-                    job["message"] = f"云端转写被拒绝（{redact(str(e), api_key)}）"
-                    store.update(job_id, message=job["message"])
-                    raise RuntimeError(
-                        f"云端转写被拒绝（HTTP {status_of(e)}）：请检查转写引擎的 API Key"
-                        f"（不会回退到本地 GPU）"
-                    ) from e
-                job["message"] = f"云端失败（{redact(str(e), api_key)}），回退本地 GPU…"
-                # The mode records the engine that will really finish this job,
-                # so duplicate detection and the final label both stay honest.
-                job["mode"] = "local"
-                store.update(job_id, message=job["message"], mode="local")
-                transcribe(audio, duration, job, store=store, job_id=job_id)
+        engine_chain = job.pop("engine_chain", None)
+        engine_chain = list(engine_chain) if engine_chain else []
+        while True:
+            if job.get("provider") in CLOUD_ASR and api_key:
+                try:
+                    job["segments"] = transcribe_cloud(
+                        audio, job["provider"], api_key, job.get("model"), duration, job,
+                        store=store, job_id=job_id,
+                    )
+                except JobCancelled:
+                    job["status"] = "cancelled"
+                    job["message"] = "已取消"
+                    store.update(job_id, status="cancelled", message=job["message"])
+                    job.pop("api_key", None)
+                    print(f"[asr] cancelled {job_id}")
+                    return
+                except Exception as e:  # noqa: BLE001 — this engine failed
+                    if engine_chain:
+                        # The smart chain: the next configured cloud engine
+                        # takes over (a wrong key for one provider must not
+                        # kill the job when another one works).
+                        next_provider, next_key = engine_chain.pop(0)
+                        job["message"] = (
+                            f"{job['provider']} 转写失败（{redact(str(e), api_key)}）"
+                            f"→ 改用 {next_provider}…"
+                        )
+                        job["_switch_note"] = (job.get("_switch_note", "") +
+                                               f"（{job['provider']} 失败，改用 {next_provider}）")
+                        job["provider"] = next_provider
+                        api_key = next_key
+                        job["mode"] = "cloud"
+                        store.update(job_id, provider=next_provider, mode="cloud",
+                                     message=job["message"])
+                        print(f"[asr] {job_id}: engine switch -> {next_provider}")
+                        continue
+                    if _is_client_error(e):
+                        # A wrong key or a malformed request cannot be fixed by
+                        # the local GPU. Fail with an actionable message instead
+                        # of silently burning a full local transcription.
+                        job["message"] = f"云端转写被拒绝（{redact(str(e), api_key)}）"
+                        store.update(job_id, message=job["message"])
+                        raise RuntimeError(
+                            f"云端转写被拒绝（HTTP {status_of(e)}）：请检查转写引擎的 API Key"
+                            f"（不会回退到本地 GPU）"
+                        ) from e
+                    job["message"] = f"云端失败（{redact(str(e), api_key)}），回退本地 GPU…"
+                    # The mode records the engine that will really finish this job,
+                    # so duplicate detection and the final label both stay honest.
+                    job["mode"] = "local"
+                    store.update(job_id, message=job["message"], mode="local")
+                    transcribe(audio, duration, job, store=store, job_id=job_id)
+                else:
+                    job["progress"] = 100
+                    job["status"] = "done"
+                    job["message"] = (f"完成（{job['provider']} 云端"
+                                      f"{job.get('_switch_note', '')}）："
+                                      f"{len(job['segments'])} 段")
             else:
-                job["progress"] = 100
-                job["status"] = "done"
-                job["message"] = f"完成（{job['provider']} 云端）：{len(job['segments'])} 段"
-        else:
-            transcribe(audio, duration, job, store=store, job_id=job_id)
+                transcribe(audio, duration, job, store=store, job_id=job_id)
+            break
         if store.is_cancelled(job_id):  # a late cancel stays cancelled
             job["status"] = "cancelled"
             job["message"] = "已取消"

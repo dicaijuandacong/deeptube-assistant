@@ -31,7 +31,8 @@ import uuid
 from pathlib import Path
 
 #: Field names that must never reach the disk.
-SENSITIVE = {"api_key", "apiKey", "authorization", "headers", "secret"}
+SENSITIVE = {"api_key", "apiKey", "authorization", "headers", "secret",
+             "engine_chain", "engine_keys"}
 #: The same names, case-folded ("Authorization" must go as well).
 _SENSITIVE_LOWER = {name.lower() for name in SENSITIVE}
 

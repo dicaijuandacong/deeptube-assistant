@@ -28,8 +28,17 @@ const load = async () => {
   $("autoLoad").checked = cfg?.autoLoad !== false;
   $("autoTranslate").checked = cfg?.autoTranslate !== false;
   $("autoAsr").checked = cfg?.autoAsr !== false;
-  $("asrProvider").value = cfg?.asrProvider || "local";
-  $("asrApiKey").value = cfg?.asrApiKey || "";
+  $("asrProvider").value = cfg?.asrProvider || "smart";
+  // Per-engine keys; an older config only had one key for the selected
+  // provider — migrate it into its field on load.
+  const engines = cfg?.asrEngines || {};
+  if (!cfg?.asrEngines && cfg?.asrApiKey &&
+      ["groq", "siliconflow", "openai"].includes(cfg?.asrProvider)) {
+    engines[cfg.asrProvider] = cfg.asrApiKey;
+  }
+  $("asrKeySiliconflow").value = engines.siliconflow || "";
+  $("asrKeyGroq").value = engines.groq || "";
+  $("asrKeyOpenAI").value = engines.openai || "";
   $("asrModel").value = cfg?.asrModel || "";
   $("asrBase").value = cfg?.asrBase || "http://127.0.0.1:8767";
   $("asrPollMs").value = cfg?.asrPollMs || 2500;
@@ -53,7 +62,18 @@ $("save").addEventListener("click", async () => {
     autoTranslate: $("autoTranslate").checked,
     autoAsr: $("autoAsr").checked,
     asrProvider: $("asrProvider").value,
-    asrApiKey: $("asrApiKey").value.trim(),
+    asrEngines: {
+      siliconflow: $("asrKeySiliconflow").value.trim(),
+      groq: $("asrKeyGroq").value.trim(),
+      openai: $("asrKeyOpenAI").value.trim(),
+    },
+    // Non-smart modes keep the single-key contract the service expects.
+    asrApiKey: ({
+      smart: "", auto: $("asrKeyGroq").value.trim(),
+      siliconflow: $("asrKeySiliconflow").value.trim(),
+      groq: $("asrKeyGroq").value.trim(),
+      openai: $("asrKeyOpenAI").value.trim(),
+    })[$("asrProvider").value] || "",
     asrModel: $("asrModel").value.trim(),
     asrBase: $("asrBase").value.trim() || "http://127.0.0.1:8767",
     asrPollMs: Number.isFinite(pollMs) && pollMs >= 100 ? Math.round(pollMs) : 2500,

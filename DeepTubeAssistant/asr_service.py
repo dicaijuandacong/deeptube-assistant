@@ -67,6 +67,7 @@ if __package__:  # imported as a package (tests)
         cloud_worker,
         get_model,
         get_store,
+        maybe_unload_model,
         new_job,
         process_job,
         restore_jobs,
@@ -90,6 +91,7 @@ else:  # `python asr_service.py`: script dir is on sys.path; __package__ is ''
         cloud_worker,
         get_model,
         get_store,
+        maybe_unload_model,
         new_job,
         process_job,
         restore_jobs,
@@ -133,10 +135,22 @@ def main():
     # The cloud lane is network-bound: it runs NEXT to the GPU, never behind it.
     for _ in range(CLOUD_WORKERS):
         threading.Thread(target=cloud_worker, daemon=True).start()
-    # warm the model in the background so the first job starts fast
-    threading.Thread(target=get_model, daemon=True).start()
+
+    def _model_reaper():
+        # GPU protection: the model loads lazily on the first LOCAL job and
+        # is released again after ten idle minutes — the small card must not
+        # be squatted by an unused whisper model.
+        import time as _time
+        while True:
+            _time.sleep(60)
+            try:
+                maybe_unload_model()
+            except Exception:  # noqa: BLE001 — the reaper must never die
+                pass
+
+    threading.Thread(target=_model_reaper, daemon=True).start()
     print(f"[asr] DeepTube ASR service on http://127.0.0.1:{PORT} "
-          f"(model={MODEL_NAME}, proxy={PROXY or 'direct'})")
+          f"(model={MODEL_NAME} lazy, proxy={PROXY or 'direct'})")
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
 

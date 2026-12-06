@@ -32,12 +32,22 @@ async function refreshCfg() {
 }
 
 function collectForm() {
+  // Migrate a legacy single key into the per-engine map so switching to the
+  // "smart" chain from the popup keeps the key that is already configured.
+  const engines = { ...(cfg.asrEngines || {}) };
+  if (cfg.asrApiKey && ["groq", "siliconflow", "openai"].includes(cfg.asrProvider)) {
+    engines[cfg.asrProvider] = cfg.asrApiKey;
+  }
+  const provider = $("asrProvider").value;
   return {
     ...cfg,
     enabled: $("enabled").checked,
     targetLang: $("targetLang").value,
     model: $("model").value,
-    asrProvider: $("asrProvider").value,
+    asrProvider: provider,
+    asrEngines: engines,
+    asrApiKey: provider === "groq" || provider === "siliconflow" || provider === "openai"
+      ? (engines[provider] || "") : (provider === "auto" ? (engines.groq || "") : cfg.asrApiKey || ""),
     onlyNoCaptions: $("onlyNoCaptions").checked,
     autoTranslate: $("autoTranslate").checked,
     autoAsr: $("autoAsr").checked,

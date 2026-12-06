@@ -78,14 +78,19 @@
 
     <label for="asrProvider">无字幕转写引擎</label>
     <select id="asrProvider">
-      <option value="auto">自动（本地 GPU 优先；GPU 忙时用 Groq 并行，需填 Key）</option>
+      <option value="smart">智能（推荐：硅基流动→Groq→OpenAI 自动切换，免费优先）</option>
+      <option value="auto">自动（本地 GPU 优先；GPU 忙时用 Groq 并行）</option>
       <option value="local">本地 GPU（faster-whisper，免费）</option>
-      <option value="siliconflow">硅基流动 SiliconFlow（国内直连，推荐）</option>
-      <option value="groq">Groq Whisper（快，需代理）</option>
+      <option value="siliconflow">硅基流动 SiliconFlow（免费·中文强）</option>
+      <option value="groq">Groq Whisper（最快，需代理）</option>
       <option value="openai">OpenAI Whisper（需代理）</option>
     </select>
-    <label for="asrApiKey" style="margin-top:10px;">转写引擎 API Key（选云端时必填；硅基流动 siliconflow.cn 注册）</label>
-    <input id="asrApiKey" type="password" placeholder="云端转写引擎的 sk-..." autocomplete="off" />
+    <label for="asrKeySiliconflow" style="margin-top:10px;">硅基流动 Key（免费：siliconflow.cn 注册 → API Keys）</label>
+    <input id="asrKeySiliconflow" type="password" placeholder="sk-...（智能模式第一优先）" autocomplete="off" />
+    <label for="asrKeyGroq" style="margin-top:10px;">Groq Key（console.groq.com，免费额度）</label>
+    <input id="asrKeyGroq" type="password" placeholder="gsk-..." autocomplete="off" />
+    <label for="asrKeyOpenAI" style="margin-top:10px;">OpenAI Key（转写 $0.36/时，用赠送额度）</label>
+    <input id="asrKeyOpenAI" type="password" placeholder="sk-..." autocomplete="off" />
     <label for="asrModel" style="margin-top:10px;">转写模型（留空用默认：SenseVoiceSmall / whisper-large-v3-turbo / whisper-1）</label>
     <input id="asrModel" type="text" placeholder="留空即可" />
     <label for="asrBase" style="margin-top:10px;">本地转写服务地址（只允许 http://127.0.0.1[:端口]）</label>

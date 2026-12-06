@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.0 - 2026-12-05
+
+- Added the "smart" engine: SiliconFlow → Groq → OpenAI automatic failover, free first; any engine failure switches to the next configured one, and the local GPU stays the last resort.
+- Per-engine key fields in the options page; a legacy single key migrates automatically.
+- GPU protection: the whisper model now loads lazily on the first local job and unloads after ten idle minutes, keeping the small card free.
+
 ## 0.10.1 - 2026-12-05
 
 - Re-cut finished transcripts into short subtitle lines from word timestamps (pause + punctuation + length caps), fixing run-on unpunctuated lines.

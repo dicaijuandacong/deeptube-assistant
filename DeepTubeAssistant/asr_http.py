@@ -186,6 +186,10 @@ class Handler(BaseHTTPRequestHandler):
             # The service downloads with yt-dlp: only a YouTube watch URL is
             # ever fetched (anything else would be an SSRF primitive).
             return self._json({"ok": False, "error": "bad_url"}, 400)
+        raw_engines = payload.get("engines")
+        engines = {str(k): str(v) for k, v in raw_engines.items()
+                   if isinstance(raw_engines, dict) and isinstance(v, str) and v} \
+            if isinstance(raw_engines, dict) else {}
         job_id = asr_worker.new_job(
             url,
             provider=str(payload.get("provider") or ""),
@@ -194,5 +198,6 @@ class Handler(BaseHTTPRequestHandler):
             # an existing job id resumes that job: the chunks that were
             # already transcribed are not uploaded a second time
             job_id=str(payload.get("jobId") or "").strip() or None,
+            engines=engines,
         )
         self._json({"ok": True, "jobId": job_id})

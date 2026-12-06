@@ -373,6 +373,8 @@ async function handleAsrStart(payload) {
         videoId: String(payload.videoId || ""),
         provider: cfg?.asrProvider || "",
         apiKey: cfg?.asrApiKey || "",
+        // The per-engine keys of the "smart" chain (kept in memory only).
+        engines: cfg?.asrEngines || {},
         asrModel: cfg?.asrModel || "",
       }),
     });
