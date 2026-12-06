@@ -78,6 +78,7 @@
 
     <label for="asrProvider">无字幕转写引擎</label>
     <select id="asrProvider">
+      <option value="auto">自动（本地 GPU 优先；GPU 忙时用 Groq 并行，需填 Key）</option>
       <option value="local">本地 GPU（faster-whisper，免费）</option>
       <option value="siliconflow">硅基流动 SiliconFlow（国内直连，推荐）</option>
       <option value="groq">Groq Whisper（快，需代理）</option>

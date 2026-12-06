@@ -63,8 +63,19 @@ JOB_RETENTION_SECONDS = 6 * 3600
 #: The in-memory job registry and the work queue.
 JOBS = {}
 JOB_QUEUE = queue.Queue()
+#: Jobs that run OUTSIDE the GPU: cloud transcriptions are network-bound and
+#: get their own lane, so they never queue behind a local GPU transcription.
+CLOUD_QUEUE = queue.Queue()
+#: How many cloud jobs may upload/wait on their provider at the same time.
+CLOUD_WORKERS = 2
 #: Guards the registry: a job must not be queued twice.
 _JOB_LOCK = threading.RLock()
+#: True while the GPU lane is inside process_job — the signal that queued
+#: local jobs should download their audio in the background.
+_WORKING = threading.Event()
+_PREFETCH_LOCK = threading.Lock()
+#: At most two yt-dlp downloads run ahead of the busy GPU (network only).
+_PREFETCH_SEMAPHORE = threading.Semaphore(2)
 
 
 def get_store():
@@ -167,6 +178,83 @@ def _job_mode(provider, api_key):
     return "cloud" if (provider in CLOUD_ASR and api_key) else "local"
 
 
+def _resolve_auto(provider, api_key):
+    """Make the "auto" engine concrete at submission time.
+
+    "auto" means: the local GPU while it is free (or about to be), Groq the
+    moment a local job is already running or queued — exactly when a second
+    concurrent video would otherwise have to wait in line. Without a key it
+    always stays local, so "auto" degrades to today's behaviour.
+    """
+    if provider != "auto":
+        return provider, api_key
+    gpu_busy = _WORKING.is_set() or any(
+        entry.get("mode") == "local" and entry.get("status") in
+        ("queued", "downloading", "transcribing")
+        for entry in JOBS.values()
+    )
+    if api_key and gpu_busy:
+        return "groq", api_key
+    return "", ""
+
+
+def _enqueue(job_id, mode):
+    """Send a job to its lane: the GPU queue or the parallel cloud lane."""
+    if mode == "cloud":
+        CLOUD_QUEUE.put(job_id)
+        return
+    JOB_QUEUE.put(job_id)
+    _kick_queued_prefetches()
+
+
+def _prefetch_download(job_id):
+    """Download a QUEUED local job's audio while the GPU transcribes another.
+
+    Two concurrent CUDA transcriptions hard-crashed on this 6 GB laptop GPU
+    before, so the transcription itself stays serial — but the download of
+    the NEXT job is pure network and safely overlaps the running one. The
+    GPU lane then starts instantly on audio that is already on disk instead
+    of waiting for yt-dlp first.
+    """
+    with _PREFETCH_LOCK:
+        job = JOBS.get(job_id)
+        if not job or job.get("status") != "queued" or \
+                job.get("mode") != "local" or \
+                job.get("_prefetch") not in (None, "failed"):
+            return
+        if get_store().is_cancelled(job_id):
+            return
+        job["_prefetch"] = "running"
+    with _PREFETCH_SEMAPHORE:
+        job = JOBS.get(job_id)
+        if not job or job.get("status") != "queued" or job.get("mode") != "local":
+            return  # the GPU lane took it over or it was cancelled meanwhile
+        staging = os.path.join(MEDIA_ROOT, job_id + "_prefetch")
+        try:
+            os.makedirs(staging, exist_ok=True)
+            audio, title, duration = download_audio(job["url"], staging)
+        except Exception:  # noqa: BLE001 — a failed prefetch is only a hint
+            job["_prefetch"] = "failed"
+            return
+        if job.get("_prefetch") != "running":
+            return  # the worker took the job while the download finished
+        job["_prefetch_data"] = (audio, title, duration)
+        job["_prefetch"] = "done"
+        job["message"] = "排队中…（音轨已提前下载，等 GPU 空闲）"
+        print(f"[asr] prefetch {job_id}: audio ready while the GPU is busy")
+
+
+def _kick_queued_prefetches():
+    """Start background downloads for queued local jobs while the GPU is busy."""
+    if not _WORKING.is_set():
+        return
+    for job_id, job in list(JOBS.items()):
+        if job.get("status") == "queued" and job.get("mode") == "local" and \
+                job.get("_prefetch") in (None, "failed"):
+            threading.Thread(target=_prefetch_download, args=(job_id,),
+                             daemon=True).start()
+
+
 def _same_active_work(record, url, provider, mode):
     """Whether a registry entry is the same actual running transcription.
 
@@ -244,6 +332,7 @@ def new_job(url, provider="", api_key="", model="", job_id=None):
     A job id that belongs to a different URL or provider is never reused —
     its chunk cache belongs to another video.
     """
+    provider, api_key = _resolve_auto(provider, api_key)
     store = get_store()
     with _JOB_LOCK:
         if job_id:
@@ -280,7 +369,7 @@ def new_job(url, provider="", api_key="", model="", job_id=None):
                     store.set_secret(job_id, api_key)
                     JOBS[job_id] = _job_payload(job_id, url, provider, api_key,
                                                 model, record)
-                    JOB_QUEUE.put(job_id)
+                    _enqueue(job_id, _job_mode(provider, api_key))
                     return job_id
                 # a different source: the chunk cache belongs to another
                 # video, so a fresh job is created instead of resuming this one
@@ -298,7 +387,7 @@ def new_job(url, provider="", api_key="", model="", job_id=None):
         job_id = record["id"]
         store.update(job_id, mode=_job_mode(provider, api_key))
         JOBS[job_id] = _job_payload(job_id, url, provider, api_key, model, record)
-        JOB_QUEUE.put(job_id)
+        _enqueue(job_id, _job_mode(provider, api_key))
         _sweep_jobs()
         return job_id
 
@@ -330,7 +419,7 @@ def restore_jobs():
         JOBS[job_id] = _job_payload(job_id, record.get("url", ""),
                                     record.get("provider", ""), "",
                                     record.get("model", ""), record)
-        JOB_QUEUE.put(job_id)
+        _enqueue(job_id, "local")
 
 
 # ---------------------------------------------------------------------------
@@ -625,7 +714,18 @@ def process_job(job_id):
         job["status"] = "downloading"
         job["message"] = "下载音轨…（走代理）"
         store.update(job_id, status="downloading", message=job["message"])
-        audio, title, duration = download_audio(job["url"], job_dir)
+        _kick_queued_prefetches()  # the GPU lane is busy with THIS job now
+        prefetched = None
+        with _PREFETCH_LOCK:
+            if job.get("_prefetch") == "done":
+                prefetched = job.pop("_prefetch_data", None)
+            job["_prefetch"] = "taken"  # a racing prefetch must not win now
+        if prefetched is not None:
+            audio, title, duration = prefetched
+            print(f"[asr] {job_id}: using the audio prefetched "
+                  f"while the GPU was busy")
+        else:
+            audio, title, duration = download_audio(job["url"], job_dir)
         if store.is_cancelled(job_id):  # cancelled while the audio downloaded
             job["status"] = "cancelled"
             job["message"] = "已取消"
@@ -696,16 +796,35 @@ def process_job(job_id):
         print(f"[asr] FAILED {job_id}: {redact(str(e), api_key)}")
     finally:
         shutil.rmtree(job_dir, ignore_errors=True)
+        shutil.rmtree(os.path.join(MEDIA_ROOT, job_id + "_prefetch"),
+                      ignore_errors=True)
 
 
 def worker():
+    """The single GPU lane — two concurrent CUDA transcriptions hard-crashed
+    this 6 GB GPU before, so local jobs stay strictly serial."""
     while True:
         job_id = JOB_QUEUE.get()
+        _WORKING.set()
         try:
             process_job(job_id)
         except Exception as e:  # noqa: BLE001 — the queue must survive
             job = JOBS.get(job_id) or {}
             print(f"[asr] worker error {job_id}: "
+                  f"{redact(str(e), job.get('api_key') or '')}")
+        finally:
+            _WORKING.clear()
+
+
+def cloud_worker():
+    """The parallel cloud lane — network-bound, never queues behind the GPU."""
+    while True:
+        job_id = CLOUD_QUEUE.get()
+        try:
+            process_job(job_id)
+        except Exception as e:  # noqa: BLE001 — the lane must survive
+            job = JOBS.get(job_id) or {}
+            print(f"[asr] cloud worker error {job_id}: "
                   f"{redact(str(e), job.get('api_key') or '')}")
 
 

@@ -229,7 +229,7 @@ class ServiceJobTests(unittest.TestCase):
         patcher = mock.patch.object(asr_worker, '_STORE', self.store)
         patcher.start()
         self.addCleanup(patcher.stop)
-        # The worker registry and queue are process-wide: isolate them for
+        # The worker registry and queues are process-wide: isolate them for
         # every test so one test cannot make another reuse its active job.
         jobs_patch = mock.patch.dict(asr_worker.JOBS, {}, clear=True)
         jobs_patch.start()
@@ -237,6 +237,12 @@ class ServiceJobTests(unittest.TestCase):
         queue_patch = mock.patch.object(asr_worker, 'JOB_QUEUE', queue.Queue())
         queue_patch.start()
         self.addCleanup(queue_patch.stop)
+        cloud_queue_patch = mock.patch.object(asr_worker, 'CLOUD_QUEUE', queue.Queue())
+        cloud_queue_patch.start()
+        self.addCleanup(cloud_queue_patch.stop)
+        working_patch = mock.patch.object(asr_worker, '_WORKING', threading.Event())
+        working_patch.start()
+        self.addCleanup(working_patch.stop)
         self.thresholds = (asr_worker.CLOUD_MAX_SECONDS, asr_worker.CLOUD_MAX_BYTES)
 
     def tearDown(self):
@@ -266,7 +272,7 @@ class ServiceJobTests(unittest.TestCase):
             first = self.service.new_job('https://youtu.be/same-video', 'groq', 'sk-A', 'm')
             second = self.service.new_job('https://youtu.be/same-video', 'openai', 'sk-B', 'm')
             self.assertNotEqual(second, first)
-            self.assertEqual(self.service.JOB_QUEUE.qsize(), 2)
+            self.assertEqual(self.service.CLOUD_QUEUE.qsize(), 2)
 
     def test_retrying_an_error_job_id_adopts_the_same_active_work(self):
         with mock.patch.dict(self.service.JOBS, {}, clear=True), \
@@ -301,7 +307,8 @@ class ServiceJobTests(unittest.TestCase):
             local = self.service.new_job('https://youtu.be/same-video', '', '', '')
 
             self.assertEqual(local, cloud)
-            self.assertEqual(self.service.JOB_QUEUE.qsize(), 1)
+            self.assertEqual(self.service.CLOUD_QUEUE.qsize(), 1)
+            self.assertEqual(self.service.JOB_QUEUE.qsize(), 0)
 
     def test_transient_cloud_failure_records_the_local_fallback_mode(self):
         source = self._audio(1)
@@ -653,7 +660,7 @@ class ServiceJobTests(unittest.TestCase):
         record = self.store.create('https://youtu.be/abc', 'siliconflow', 'm')
         job_id = record['id']
         self.addCleanup(self.service.JOBS.pop, job_id, None)
-        before = self.service.JOB_QUEUE.qsize()
+        before = self.service.CLOUD_QUEUE.qsize()
         errors = []
 
         def submit():
@@ -669,7 +676,7 @@ class ServiceJobTests(unittest.TestCase):
         for thread in threads:
             thread.join()
         self.assertEqual(errors, [])
-        self.assertEqual(self.service.JOB_QUEUE.qsize() - before, 1)
+        self.assertEqual(self.service.CLOUD_QUEUE.qsize() - before, 1)
 
     def test_cancel_route_marks_the_job_cancelled(self):
         job_id = self.service.new_job('https://youtu.be/abc', 'groq', 'sk-SECRET', 'whisper')
@@ -834,11 +841,11 @@ class ServiceJobTests(unittest.TestCase):
         job_id = self.service.new_job('https://youtu.be/abc', 'groq', 'sk-SECRET', 'm',
                                        job_id='a1b2c3d4e5f6')
         self.addCleanup(self.service.JOBS.pop, job_id, None)
-        before = self.service.JOB_QUEUE.qsize()
+        before = self.service.CLOUD_QUEUE.qsize()
         again = self.service.new_job('https://youtu.be/abc', 'groq', 'sk-SECRET', 'm',
                                       job_id='a1b2c3d4e5f6')
         self.assertEqual(again, 'a1b2c3d4e5f6')
-        self.assertEqual(self.service.JOB_QUEUE.qsize(), before)
+        self.assertEqual(self.service.CLOUD_QUEUE.qsize(), before)
 
     def test_a_job_id_of_another_video_is_never_resumed(self):
         first = self.service.new_job('https://youtu.be/first', 'siliconflow', 'sk-SECRET', 'm')
@@ -855,10 +862,10 @@ class ServiceJobTests(unittest.TestCase):
     def test_the_same_job_id_is_not_queued_twice(self):
         job_id = self.service.new_job('https://youtu.be/abc', 'siliconflow', 'sk-SECRET', 'm')
         self.addCleanup(self.service.JOBS.pop, job_id, None)
-        before = self.service.JOB_QUEUE.qsize()
+        before = self.service.CLOUD_QUEUE.qsize()
         self.service.new_job('https://youtu.be/abc', 'siliconflow', 'sk-SECRET', 'm',
                               job_id=job_id)
-        self.assertEqual(self.service.JOB_QUEUE.qsize(), before)
+        self.assertEqual(self.service.CLOUD_QUEUE.qsize(), before)
 
     def test_the_media_dir_and_the_checkpoint_dir_never_overlap(self):
         media = Path(self.service.MEDIA_ROOT).resolve()

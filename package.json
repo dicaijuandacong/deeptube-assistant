@@ -1,6 +1,6 @@
 {
   "name": "deeptube-assistant",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "private": true,
   "description": "Automatic YouTube captions with local GPU and cloud ASR",
   "scripts": {

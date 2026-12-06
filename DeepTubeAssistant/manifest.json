@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DeepTube Assistant — AI 双语字幕与视频笔记",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "YouTube 双语字幕、点击跳转、AI 视频笔记。字幕本地获取，AI 走你自己的 OpenAI 兼容 API（默认 DeepSeek），无会员无订阅。",
   "minimum_chrome_version": "111",
   "permissions": ["storage"],

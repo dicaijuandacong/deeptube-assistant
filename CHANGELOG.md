@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0 - 2026-12-05
+
+- Added a parallel cloud lane: cloud transcriptions run next to the local GPU instead of queuing behind it.
+- Added the "auto" engine: local GPU first, Groq the moment the GPU is busy (requires a Groq key; degrades to local without one).
+- Queued local jobs now download their audio while the GPU transcribes, so the GPU never waits for yt-dlp between jobs.
+
 ## 0.9.1 - 2026-12-05
 
 - Increased side-panel subtitle typography for readability.

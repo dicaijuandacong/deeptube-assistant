@@ -54,6 +54,7 @@ if __package__:  # imported as a package (tests)
     from .asr_worker import (
         CLOUD_MAX_BYTES,
         CLOUD_MAX_SECONDS,
+        CLOUD_WORKERS,
         JOB_QUEUE,
         JOB_RETENTION_SECONDS,
         JOBS,
@@ -63,6 +64,7 @@ if __package__:  # imported as a package (tests)
         PROXY,
         WORKDIR,
         check_store_layout,
+        cloud_worker,
         get_model,
         get_store,
         new_job,
@@ -75,6 +77,7 @@ else:  # `python asr_service.py`: script dir is on sys.path; __package__ is ''
     from asr_worker import (
         CLOUD_MAX_BYTES,
         CLOUD_MAX_SECONDS,
+        CLOUD_WORKERS,
         JOB_QUEUE,
         JOB_RETENTION_SECONDS,
         JOBS,
@@ -84,6 +87,7 @@ else:  # `python asr_service.py`: script dir is on sys.path; __package__ is ''
         PROXY,
         WORKDIR,
         check_store_layout,
+        cloud_worker,
         get_model,
         get_store,
         new_job,
@@ -126,6 +130,9 @@ def main():
         log = open(os.path.join(WORKDIR, "service.log"), "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stderr = log
     threading.Thread(target=worker, daemon=True).start()
+    # The cloud lane is network-bound: it runs NEXT to the GPU, never behind it.
+    for _ in range(CLOUD_WORKERS):
+        threading.Thread(target=cloud_worker, daemon=True).start()
     # warm the model in the background so the first job starts fast
     threading.Thread(target=get_model, daemon=True).start()
     print(f"[asr] DeepTube ASR service on http://127.0.0.1:{PORT} "
