@@ -41,6 +41,16 @@ MODEL_NAME = os.environ.get("DTA_ASR_MODEL", "turbo")
 PROXY = os.environ.get("DTA_ASR_PROXY", "http://127.0.0.1:10809")
 WORKDIR = os.path.join(tempfile.gettempdir(), "dt_asr")
 
+#: Optional YouTube cookies for yt-dlp. YouTube walls anonymous datacenter
+#: traffic ("Sign in to confirm you're not a bot"): with a logged-in cookie
+#: jar the download passes. The jar is NEVER committed — runtime/ is
+#: gitignored — and is read from disk per download, so a re-export is picked
+#: up without a service restart.
+COOKIES_FILE = os.environ.get("DTA_ASR_COOKIES") or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "runtime", "youtube-cookies.txt")
+if not os.path.isfile(COOKIES_FILE):
+    COOKIES_FILE = None
+
 # Cloud uploads are preprocessed/chunked by asr_audio: at most 15 minutes
 # and 20 MB per chunk (24 kbps mono keeps a full 15-minute chunk ~2.7 MB).
 CLOUD_MAX_SECONDS = 900
@@ -692,6 +702,8 @@ def download_audio(url, job_dir):
                "--print-json", "-o", out_tpl, "--no-part"]
         if attempt_proxy:
             cmd += ["--proxy", attempt_proxy]
+        if COOKIES_FILE:
+            cmd += ["--cookies", COOKIES_FILE]
         cmd.append(url)
         code, stdout, stderr = _run(cmd)
         if code == 0:
@@ -712,6 +724,11 @@ def download_audio(url, job_dir):
                     pass
                 return files[0], title, duration
         err_tail = (stderr or stdout)[-300:]
+    if "not a bot" in err_tail or "--cookies for the authentication" in err_tail:
+        raise RuntimeError(
+            "YouTube 拦截了本机下载（机器人墙）：需要登录 Cookie。"
+            "把浏览器导出的 youtube cookies.txt 放到 runtime\\youtube-cookies.txt"
+            "（或设 DTA_ASR_COOKIES 环境变量）。原始错误: " + err_tail)
     raise RuntimeError(f"yt-dlp download failed: {err_tail}")
 
 

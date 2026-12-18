@@ -73,6 +73,34 @@ class DownloadAudioTests(unittest.TestCase):
         self.assertIn("--proxy", self.calls[0])
         self.assertNotIn("--proxy", self.calls[1])
 
+    def test_cookies_file_is_passed_when_present(self):
+        with mock.patch.object(asr_worker, "COOKIES_FILE", r"C:\somewhere\yt-cookies.txt"), \
+                mock.patch.object(asr_worker, "_run", self._fake_run({})):
+            asr_worker.download_audio("http://x", self.tmp)
+        cmd = self.calls[0]
+        self.assertIn("--cookies", cmd)
+        self.assertEqual(cmd[cmd.index("--cookies") + 1], r"C:\somewhere\yt-cookies.txt")
+
+    def test_no_cookies_flag_without_a_file(self):
+        with mock.patch.object(asr_worker, "COOKIES_FILE", None), \
+                mock.patch.object(asr_worker, "_run", self._fake_run({})):
+            asr_worker.download_audio("http://x", self.tmp)
+        self.assertNotIn("--cookies", self.calls[0])
+
+    def test_bot_wall_gets_a_self_help_message(self):
+        wall = ("ERROR: [youtube] xyz: Sign in to confirm you're not a bot. "
+                "Use --cookies-from-browser or --cookies for the authentication.")
+        def failing(cmd, timeout=None):
+            self.calls.append(cmd)
+            return 1, "", wall
+        with mock.patch.object(asr_worker, "COOKIES_FILE", None), \
+                mock.patch.object(asr_worker, "_run", failing), \
+                mock.patch.object(asr_worker, "PROXY", ""):
+            with self.assertRaises(RuntimeError) as ctx:
+                asr_worker.download_audio("http://x", self.tmp)
+        self.assertIn("机器人墙", str(ctx.exception))
+        self.assertIn("runtime", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

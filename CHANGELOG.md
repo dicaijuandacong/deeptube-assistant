@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.12.1 - 2026-12-18
+
+- YouTube now walls anonymous datacenter traffic ("Sign in to confirm you're not a bot"): every no-caption transcription failed at the download step for days. yt-dlp now attaches a logged-in cookie jar when one is present — export youtube.com cookies once to `runtime\youtube-cookies.txt` (Netscape format, gitignored) or point `DTA_ASR_COOKIES` at it; the jar is re-read per download, so re-exports need no restart.
+- The bot wall, when hit without a jar, is reported as a one-line self-help message instead of a raw yt-dlp dump.
+
 ## 0.12.0 - 2026-12-06
 
 - Provisional subtitles stream in: finished chunks are shown in the panel and overlay while the rest of a long cloud transcription is still running, instead of making the user wait for the final merge.

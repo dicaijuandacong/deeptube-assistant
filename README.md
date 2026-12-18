@@ -4,7 +4,7 @@ YouTube 视频打开后，字幕自动出现在右侧。优先用 YouTube 原字
 
 **无会员、无订阅、无第三方中转。** 翻译、笔记和云端转写使用你自己的 OpenAI 兼容 API；本机转写使用 faster-whisper + NVIDIA CUDA。
 
-当前版本：**0.12.0** ｜ 许可证：MIT ｜ 平台：Windows + Chrome/Chromium（MV3）
+当前版本：**0.12.1** ｜ 许可证：MIT ｜ 平台：Windows + Chrome/Chromium（MV3）
 
 ## 功能
 
@@ -50,6 +50,16 @@ powershell -ExecutionPolicy Bypass -File scripts\setup_asr_runtime.ps1
 - 手动：`DeepTubeAssistant\start_asr.bat`
 - 开机自启：安装脚本生成的 `DeepTubeASR.vbs`
 - 健康检查：`curl.exe --noproxy "*" http://127.0.0.1:8767/health`
+
+### 5. YouTube 登录 Cookie（无字幕视频需要，墙内代理必配）
+
+YouTube 会拦截无登录态的数据中心流量（「Sign in to confirm you're not a bot」），无字幕视频的转写会卡在下载一步。用浏览器扩展（如 Get cookies.txt LOCALLY）在 youtube.com 页面导出一次 Cookie，存为：
+
+```text
+runtime\youtube-cookies.txt      # Netscape 格式；runtime/ 已被 .gitignore 排除
+```
+
+服务每次下载时重读该文件，重新导出后无需重启。也可用环境变量 `DTA_ASR_COOKIES` 指定其他路径。Cookie 只在本机与 youtube.com 之间使用，不进入仓库、不进入日志。
 
 ### 4. 使用
 
