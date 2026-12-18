@@ -97,7 +97,7 @@ node --test tests/*.test.mjs
 runtime\asr-venv\Scripts\python.exe -X utf8 -B -m unittest discover -s tests -p "test_asr_*.py"
 ```
 
-当前结果：**Python 182 项通过，Node 201 项通过**。
+当前结果：**Python 185 项通过，Node 201 项通过**。
 
 发布前总闸（每次发版/推送前必跑）：
 
