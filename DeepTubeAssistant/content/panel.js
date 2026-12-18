@@ -57,6 +57,13 @@ window.DTA = window.DTA || {};
     }
     .status { font-size: 12px; color: #9aa0aa; min-height: 16px; margin-bottom: 6px; }
     .status.error { color: #ff7b72; }
+    .searchrow { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+    .searchrow .search { flex: 1; padding: 7px 10px; font-size: 13px; }
+    .searchrow .count { font-size: 11.5px; color: #8a919c; white-space: nowrap; }
+    .searchrow .clearsrch { background: none; border: none; color: #8a919c; font-size: 16px; cursor: pointer; padding: 2px 8px; line-height: 1; }
+    .searchrow .clearsrch:hover { color: #fff; }
+    mark { background: #ffd54a; color: #101216; border-radius: 2px; }
+    .line.hit { outline: 2px solid #7ab7ff; }
     .line { padding: 7px 8px; border-radius: 7px; cursor: pointer; }
     .line:hover { background: #23262d; }
     .line.cur { background: #2c3140; }
@@ -105,7 +112,11 @@ window.DTA = window.DTA || {};
       <div class="row">
         <button class="act secondary" data-action="translate">② AI 翻译</button>
         <button class="act secondary" data-action="subs">浮层开关</button>
-        <input type="text" class="search" placeholder="搜索字幕…">
+      </div>
+      <div class="searchrow">
+        <input type="text" class="search" placeholder="搜索字幕（回车跳到时间点）…">
+        <span class="count"></span>
+        <button class="clearsrch" title="清空搜索（Esc）">×</button>
       </div>
       <div class="status"></div>
       <div class="list"></div>
@@ -169,7 +180,35 @@ window.DTA = window.DTA || {};
       if (line && line.dataset.t) hooks.seek(Number(line.dataset.t));
     });
     root.querySelector(".search").addEventListener("input", (ev) => {
+      hitPos = -1; // a new needle restarts the Enter cycling
       renderList(ev.target.value.trim());
+    });
+    // YouTube-transcript behavior: Enter jumps through the matches — the
+    // video seeks to the match's timestamp and the list scrolls along.
+    root.querySelector(".search").addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        ev.target.value = "";
+        hitPos = -1;
+        renderList("");
+        return;
+      }
+      if (ev.key !== "Enter" || !ui.search || !ui.search.value.trim()) return;
+      ev.preventDefault();
+      const rows = [...ui.list.querySelectorAll(".line")];
+      if (!rows.length) return;
+      hitPos = ev.shiftKey
+        ? (hitPos <= 0 ? rows.length - 1 : hitPos - 1)
+        : (hitPos + 1) % rows.length;
+      rows.forEach((r) => r.classList.remove("hit"));
+      const row = rows[hitPos];
+      row.classList.add("hit");
+      row.scrollIntoView({ block: "center", behavior: "smooth" });
+      hooks.seek(Number(row.dataset.t) || 0);
+    });
+    root.querySelector(".clearsrch").addEventListener("click", () => {
+      ui.search.value = "";
+      hitPos = -1;
+      renderList("");
     });
 
     ui = {
@@ -177,6 +216,7 @@ window.DTA = window.DTA || {};
       sub: root.querySelector(".sub"),
       langsel: root.querySelector(".langsel"),
       search: root.querySelector(".search"),
+      count: root.querySelector(".count"),
       list: root.querySelector(".list"),
       notes: root.querySelector(".notes"),
       subsStatus: root.querySelector('[data-tab="subs"] ~ * , .tab[data-tab="subs"] .status'),
@@ -226,22 +266,36 @@ window.DTA = window.DTA || {};
   let curSegs = [];
   let curTrans = null; // array aligned with curSegs or null
   let curIndex = -1;
+  let hitPos = -1;
+
+  /** Text/mark nodes for one string under the current needle. */
+  const markedNodes = (text, needle) =>
+    DTA.panelSearch.highlightSegments(text, needle).map(
+      (run) => (run.hit ? DTA.el("mark", {}, [run.text]) : run.text));
 
   const renderList = (filter = "") => {
     if (!ui.list) return;
     const frag = document.createDocumentFragment();
+    const needle = (filter || "").trim();
+    let shown = 0;
     curSegs.forEach((s, i) => {
       const tr = curTrans ? curTrans[i] : "";
-      if (filter && !(s.text.includes(filter) || (tr && tr.includes(filter)))) return;
+      if (!DTA.panelSearch.matchesLine(s.text, tr, needle)) return;
+      shown += 1;
       frag.append(
         DTA.el("div", { class: `line${i === curIndex ? " cur" : ""}`, "data-t": s.start }, [
           DTA.el("span", { class: "ts" }, [DTA.fmtTime(s.start)]),
-          DTA.el("div", { class: "orig" }, [s.text]),
-          tr ? DTA.el("div", { class: "trans" }, [tr]) : null,
+          DTA.el("div", { class: "orig" }, markedNodes(s.text, needle)),
+          tr ? DTA.el("div", { class: "trans" }, markedNodes(tr, needle)) : null,
         ])
       );
     });
     ui.list.replaceChildren(frag);
+    if (ui.count) {
+      ui.count.textContent = needle
+        ? (shown ? `${shown} 条匹配` : "无匹配")
+        : "";
+    }
   };
 
   /* ------------ public API ------------ */

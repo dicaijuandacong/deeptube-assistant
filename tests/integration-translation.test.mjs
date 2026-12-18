@@ -64,6 +64,7 @@ function createContentScript({
   asrResume = null,
   noCaptions = false,
   serialize = false,
+  asrStream = null,
 } = {}) {
   const statuses = [];
   const toasts = [];
@@ -104,6 +105,10 @@ function createContentScript({
       if (quotaMode === 'once') {
         quotaMode = null;
         throw new Error(quotaMessage);
+      }
+      if (serialize) {
+        for (const [key, value] of Object.entries(obj)) {
+        }
       }
       for (const [key, value] of Object.entries(obj)) storage.set(key, pick(value));
     },
@@ -209,6 +214,9 @@ function createContentScript({
     toast: (text) => toasts.push(text),
     rpc: async (type) => {
       rpcCalls.push(type);
+      if (type === 'audioStream') {
+        return asrStream || { ok: false, reason: 'no_media_yet' };
+      }
       return {
         videoId: 'vid0000000A',
         title: 'A Video',
@@ -226,6 +234,19 @@ function createContentScript({
     bg,
   };
 
+  // Production parity: main.js serializes cache writes through
+  // navigator.locks; the sandbox must too, or two in-flight AI operations
+  // race the same record with a stale read (the browser never allows it).
+  let lockChain = Promise.resolve();
+  sandbox.navigator = {
+    locks: {
+      request: (_name, _opts, work) => {
+        const run = lockChain.then(() => work());
+        lockChain = run.then(() => {}, () => {});
+        return run;
+      },
+    },
+  };
   vm.createContext(sandbox);
   for (const file of ['content/cache.js', 'content/cache-quality.js', 'content/translation-core.js']) {
     vm.runInContext(readFileSync(join(EXTENSION_DIR, file), 'utf8'), sandbox, { filename: file });
@@ -858,6 +879,48 @@ describe('main.js restore of a partly translated result', { skip: HAS_REPAIR ? f
       () => app.removed.includes('dta:vid0000000A'),
       'the stale record is pruned so the next visit re-fetches'
     );
+  });
+
+  it('a no-caption auto flow submits WITH the captured audio stream (browser lane)', async () => {
+    // The wall-proof lane: the page world captured a deciphered googlevideo
+    // URL and the submission must carry it so the service can download from
+    // the CDN directly instead of hitting the bot-walled youtube.com page.
+    const starts = [];
+    const app = createContentScript({
+      cfg: { autoLoad: true, autoAsr: true },
+      noCaptions: true,
+      asrStream: {
+        ok: true,
+        url: 'https://rr4.googlevideo.com/videoplayback?itag=250&pot=ab12',
+        itag: 250,
+        durationSec: 1518,
+      },
+      asrStart: async (options) => {
+        starts.push(options);
+        return { outcome: 'missing' };
+      },
+    });
+    await waitForInit(app);
+    await waitFor(() => starts.length === 1, 'the auto flow submitted once');
+    assert.equal(starts[0].audioUrl, 'https://rr4.googlevideo.com/videoplayback?itag=250&pot=ab12');
+    assert.equal(starts[0].audioDuration, 1518);
+    assert.equal(starts[0].audioItag, 250);
+  });
+
+  it('a no-caption auto flow without a capture still submits (yt-dlp lane)', async () => {
+    const starts = [];
+    const app = createContentScript({
+      cfg: { autoLoad: true, autoAsr: true },
+      noCaptions: true,
+      asrStream: { ok: false, reason: 'no_media_yet' },
+      asrStart: async (options) => {
+        starts.push(options);
+        return { outcome: 'missing' };
+      },
+    });
+    await waitForInit(app);
+    await waitFor(() => starts.length === 1, 'the auto flow submitted once');
+    assert.equal(starts[0].audioUrl, undefined, 'no lane fields on a plain submit');
   });
 
   it('provisional subtitles stream in from partialSegments, then the final source replaces them', async () => {

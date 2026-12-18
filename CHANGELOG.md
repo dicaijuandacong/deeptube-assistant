@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.0 - 2026-12-18
+
+- Browser lane: the extension captures the audio stream URL the page itself is playing (deciphered, po-token'd) and the service downloads it straight from the CDN — the "confirm you're not a bot" wall never applies and no cookie jar can go stale. yt-dlp stays the fallback; the captured URL is re-read per job and survives nothing being exported at all.
+- Panel search, YouTube-transcript style: a dedicated search row above the list, case-insensitive matching over the original text and the translation, every occurrence highlighted, a match count, and Enter/Shift+Enter jumping the video to the next/previous match (Esc clears).
+- Test-fidelity fix: the integration harness now provides navigator.locks like a real browser — cache writes are serialized in tests exactly as in production.
+
 ## 0.12.1 - 2026-12-18
 
 - YouTube now walls anonymous datacenter traffic ("Sign in to confirm you're not a bot"): every no-caption transcription failed at the download step for days. yt-dlp now attaches a logged-in cookie jar when one is present — export youtube.com cookies once to `runtime\youtube-cookies.txt` (Netscape format, gitignored) or point `DTA_ASR_COOKIES` at it; the jar is re-read per download, so re-exports need no restart.

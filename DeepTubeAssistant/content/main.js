@@ -1086,6 +1086,16 @@ window.DTA = window.DTA || {};
     partialShownCount = 0; // a fresh operation shows every partial from now on
     DTA.panel.setStatus("subs", opts.jobId ? "恢复本地转写任务…" : "提交本地转写任务…");
     try {
+      // Browser lane: ask the page world for a deciphered googlevideo audio
+      // URL. The service then downloads from the CDN directly — the bot
+      // wall never applies and no cookie jar can go stale. Best effort: a
+      // missing capture simply falls back to the yt-dlp lane.
+      let stream = null;
+      if (!opts.jobId) {
+        try {
+          stream = await DTA.rpc("audioStream", {}, 4000);
+        } catch (e) { /* no page world answer in time */ }
+      }
       // The controller owns the remote job; the cache marker is written
       // through the per-operation adapter, so the Task 1 rules still apply.
       // A restart re-SUBMITS the same job id (the service adopts it and
@@ -1096,6 +1106,7 @@ window.DTA = window.DTA || {};
           videoId: ctx.videoId,
           ownerId: ctx.id,
           jobId: opts.jobId,
+          title: ctx.title || state.info?.title || "",
           guard: () => contextCurrent(ctx),
           persist,
         })
@@ -1107,8 +1118,14 @@ window.DTA = window.DTA || {};
             url: watchUrl(ctx.videoId),
             videoId: ctx.videoId,
             ownerId: ctx.id,
+            title: ctx.title || state.info?.title || "",
             guard: () => contextCurrent(ctx),
             persist,
+            ...(stream && stream.ok ? {
+              audioUrl: stream.url,
+              audioDuration: stream.durationSec || 0,
+              audioItag: stream.itag || 0,
+            } : {}),
           });
       if (outcome.outcome === "done") {
         const poll = outcome.poll;

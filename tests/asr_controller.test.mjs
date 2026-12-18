@@ -99,6 +99,31 @@ test('the submission carries the client generated job id', async () => {
   assert.equal(submission.payload.videoId, "");
 });
 
+test('the submission carries the browser-lane audio fields when present', async () => {
+  // The service downloads the captured googlevideo URL directly — the
+  // fields must survive the controller unchanged.
+  const h = harness({ statuses: DONE });
+  await h.controller.start({
+    url: "https://youtu.be/x", ownerId: "owner-1",
+    audioUrl: "https://rr4.googlevideo.com/videoplayback?itag=250&pot=abc",
+    audioDuration: 1518, audioItag: 250, title: "标题",
+  });
+  const submission = h.sent.find((message) => message.type === "ASR_START");
+  assert.equal(submission.payload.audioUrl, "https://rr4.googlevideo.com/videoplayback?itag=250&pot=abc");
+  assert.equal(submission.payload.audioDuration, 1518);
+  assert.equal(submission.payload.audioItag, 250);
+  assert.equal(submission.payload.title, "标题");
+});
+
+test('the submission has empty browser-lane fields when not supplied', async () => {
+  const h = harness({ statuses: DONE });
+  await h.controller.start({ url: "https://youtu.be/x", ownerId: "owner-1" });
+  const submission = h.sent.find((message) => message.type === "ASR_START");
+  assert.equal(submission.payload.audioUrl, "");
+  assert.equal(submission.payload.audioDuration, 0);
+  assert.equal(submission.payload.title, "");
+});
+
 test('a finished job is never cancelled again', async () => {
   const h = harness({ statuses: DONE });
   await h.controller.start({ url: "https://youtu.be/x", ownerId: "owner-1" });

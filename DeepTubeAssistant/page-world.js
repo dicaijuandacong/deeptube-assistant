@@ -32,6 +32,33 @@
 
   /* ---------------- timedtext URL capture (XHR hook) ---------------- */
   const captured = new Map(); // videoId -> last timedtext URL
+
+  /* ---------------- googlevideo media URL capture ----------------
+   * YouTube's own media engine fetches audio segments from deciphered,
+   * po-token'd googlevideo URLs. Hooking fetch/XHR keeps the newest of
+   * them: the service can download that URL directly — no youtube.com
+   * page hit, so the "confirm you're not a bot" wall never applies and
+   * no cookie jar can go stale. */
+  const AUDIO_ITAGS = {
+    599: 31, 600: 35, 774: 5, 139: 48, 249: 51, 250: 71,
+    171: 128, 140: 129, 251: 161,
+  };
+  const media = new Map(); // audio itag -> latest full base URL
+  const noteMedia = (url) => {
+    try {
+      if (typeof url !== "string" || !url.includes("googlevideo.com/videoplayback")) return;
+      const u = new URL(url, location.origin);
+      const itag = Number(u.searchParams.get("itag") || 0);
+      if (!Object.prototype.hasOwnProperty.call(AUDIO_ITAGS, itag)) return;
+      // Keep the URL WITHOUT the segment range params: a plain GET of the
+      // base URL returns the whole stream.
+      u.searchParams.delete("range");
+      u.searchParams.delete("rn");
+      u.searchParams.delete("rbuf");
+      media.set(itag, u.href);
+    } catch (e) { /* not a parsable URL — ignore */ }
+  };
+
   const installCapture = () => {
     const open = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = function (method, url) {
@@ -41,9 +68,20 @@
           const id = new URL(s, location.origin).searchParams.get("v");
           if (VIDEO_ID_RE.test(id || "")) captured.set(id, s);
         }
+        noteMedia(s);
       } catch (_) { /* never break the page */ }
       return open.apply(this, arguments);
     };
+    // Modern YouTube fetches media segments with fetch(), not XHR.
+    const of = window.fetch;
+    if (typeof of === "function") {
+      window.fetch = function (input, init) {
+        try {
+          noteMedia(typeof input === "string" ? input : (input && input.url) || "");
+        } catch (_) { /* never break the page */ }
+        return of.apply(this, arguments);
+      };
+    }
   };
 
   /* ---------------- player response ---------------- */
@@ -157,6 +195,37 @@
       url: captured.get(videoId) || null,
     }),
     forceCapture: async ({ videoId }) => forceCapture(videoId),
+    audioStream: async () => {
+      // 1) Live-captured segment URLs — deciphered, po-token'd, the very
+      //    ones the browser is streaming right now. Prefer the smallest
+      //    bitrate (ASR resamples to 16 kHz mono anyway).
+      let best = null;
+      for (const [itag, url] of media) {
+        if (!best || (AUDIO_ITAGS[itag] || 999) < (AUDIO_ITAGS[best.itag] || 999)) {
+          best = { itag, url };
+        }
+      }
+      const pr = getPlayerResponse();
+      if (best) {
+        return {
+          ok: true, url: best.url, itag: best.itag,
+          durationSec: Number(pr?.videoDetails?.lengthSeconds || 0),
+        };
+      }
+      // 2) The player response may carry plain-URL audio formats (no
+      //    signatureCipher): usable directly.
+      const formats = (pr?.streamingData?.adaptiveFormats || []).filter(
+        (f) => String(f.mimeType || "").startsWith("audio/") && f.url);
+      if (formats.length) {
+        formats.sort((a, b) => (a.bitrate || 9e9) - (b.bitrate || 9e9));
+        const f = formats[0];
+        return {
+          ok: true, url: f.url, itag: f.itag,
+          durationSec: Number(pr?.videoDetails?.lengthSeconds || 0),
+        };
+      }
+      return { ok: false, reason: "no_media_yet" };
+    },
   };
 
   window.addEventListener("message", (ev) => {
@@ -178,5 +247,6 @@
   document.addEventListener("yt-navigate-finish", () => {
     const cur = urlVideoId();
     for (const k of captured.keys()) if (k !== cur) captured.delete(k);
+    media.clear();
   });
 })();

@@ -376,6 +376,13 @@ async function handleAsrStart(payload) {
         // The per-engine keys of the "smart" chain (kept in memory only).
         engines: cfg?.asrEngines || {},
         asrModel: cfg?.asrModel || "",
+        // Browser lane: a deciphered googlevideo stream URL captured by
+        // the page world — the service downloads from the CDN directly,
+        // so the bot wall never applies. Optional; yt-dlp is the fallback.
+        audioUrl: String(payload.audioUrl || ""),
+        audioDuration: Number(payload.audioDuration) || 0,
+        audioItag: Number(payload.audioItag) || 0,
+        title: String(payload.title || ""),
       }),
     });
   } catch (e) {

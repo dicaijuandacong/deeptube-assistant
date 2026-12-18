@@ -212,7 +212,15 @@
       // is known still cancels the job that is being created.
       const submission = send({
         type: "ASR_START",
-        payload: { url, videoId, jobId },
+        payload: {
+          url, videoId, jobId,
+          // Browser lane (optional): a deciphered googlevideo URL the page
+          // world captured; the service downloads from the CDN directly.
+          audioUrl: String(options.audioUrl || ""),
+          audioDuration: Number(options.audioDuration) || 0,
+          audioItag: Number(options.audioItag) || 0,
+          title: String(options.title || ""),
+        },
       });
       pendingStart = submission.then((answer) =>
         (answer && answer.ok ? String(answer.jobId || "") : ""));

@@ -216,6 +216,11 @@ class Handler(BaseHTTPRequestHandler):
         engines = {str(k): str(v) for k, v in raw_engines.items()
                    if isinstance(raw_engines, dict) and isinstance(v, str) and v} \
             if isinstance(raw_engines, dict) else {}
+        try:
+            audio_duration = float(payload.get("audioDuration") or 0)
+            audio_itag = int(payload.get("audioItag") or 0)
+        except (TypeError, ValueError):
+            audio_duration, audio_itag = 0.0, 0
         job_id = asr_worker.new_job(
             url,
             provider=str(payload.get("provider") or ""),
@@ -225,5 +230,11 @@ class Handler(BaseHTTPRequestHandler):
             # already transcribed are not uploaded a second time
             job_id=str(payload.get("jobId") or "").strip() or None,
             engines=engines,
+            # the browser lane: a deciphered googlevideo stream URL the
+            # extension's page world captured (yt-dlp stays the fallback)
+            audio_url=str(payload.get("audioUrl") or "").strip(),
+            audio_duration=audio_duration,
+            audio_itag=audio_itag,
+            title=str(payload.get("title") or "").strip()[:300],
         )
         self._json({"ok": True, "jobId": job_id})

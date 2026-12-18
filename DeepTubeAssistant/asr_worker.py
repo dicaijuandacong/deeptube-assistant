@@ -25,6 +25,9 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
+
+import requests
 
 # Task 2: deterministic ffmpeg chunking for cloud ASR uploads.
 # Task 3: bounded cloud retry, durable job checkpoints, cancellation.
@@ -305,7 +308,23 @@ def _prefetch_download(job_id):
         staging = os.path.join(MEDIA_ROOT, job_id + "_prefetch")
         try:
             os.makedirs(staging, exist_ok=True)
-            audio, title, duration = download_audio(job["url"], staging)
+            # Browser lane first (the extension captured a deciphered
+            # googlevideo URL): no page hit, no bot wall, no cookie jar.
+            # yt-dlp stays the fallback so a prefetch never hard-fails.
+            try:
+                if job.get("audio_url"):
+                    audio, _t, _d = download_audio_direct(job["audio_url"], staging)
+                    title = job.get("title") or ""
+                    duration = float(job.get("audio_duration") or 0)
+                    print(f"[asr] prefetch {job_id}: audio via browser lane "
+                          f"(itag={job.get('audio_itag')})")
+                else:
+                    audio, title, duration = download_audio(job["url"], staging)
+            except Exception:  # noqa: BLE001 — a failed prefetch is only a hint
+                if not job.get("audio_url"):
+                    job["_prefetch"] = "failed"
+                    return
+                audio, title, duration = download_audio(job["url"], staging)
         except Exception:  # noqa: BLE001 — a failed prefetch is only a hint
             job["_prefetch"] = "failed"
             return
@@ -393,7 +412,8 @@ def _sweep_jobs():
             get_store().forget(job_id)  # release the remembered key
 
 
-def new_job(url, provider="", api_key="", model="", job_id=None, engines=None):
+def new_job(url, provider="", api_key="", model="", job_id=None, engines=None,
+            audio_url="", audio_duration=0.0, audio_itag=0, title=""):
     """Register a job and persist its checkpoint.
 
     The API key stays in the in-memory payload only — the durable
@@ -407,6 +427,11 @@ def new_job(url, provider="", api_key="", model="", job_id=None, engines=None):
 
     ``engines`` maps cloud providers to their keys for the "smart" chain;
     like the API key it lives in memory only and never reaches the disk.
+
+    ``audio_url`` is the BROWSER LANE: a deciphered googlevideo stream URL
+    captured by the extension's page world. When present the service
+    downloads from the CDN directly (no youtube.com page hit, no bot wall,
+    no cookie jar); yt-dlp stays the fallback.
     """
     provider, api_key = _resolve_auto(provider, api_key)
     provider, api_key, smart_chain = _resolve_smart(provider, api_key, engines)
@@ -447,6 +472,12 @@ def new_job(url, provider="", api_key="", model="", job_id=None, engines=None):
                     JOBS[job_id] = _job_payload(job_id, url, provider, api_key,
                                                 model, record)
                     JOBS[job_id]["engine_chain"] = list(smart_chain)
+                    if audio_url:
+                        JOBS[job_id]["audio_url"] = audio_url
+                        JOBS[job_id]["audio_duration"] = float(audio_duration or 0)
+                        JOBS[job_id]["audio_itag"] = audio_itag
+                    if title:
+                        JOBS[job_id]["title"] = title
                     _enqueue(job_id, _job_mode(provider, api_key))
                     return job_id
                 # a different source: the chunk cache belongs to another
@@ -466,6 +497,12 @@ def new_job(url, provider="", api_key="", model="", job_id=None, engines=None):
         store.update(job_id, mode=_job_mode(provider, api_key))
         JOBS[job_id] = _job_payload(job_id, url, provider, api_key, model, record)
         JOBS[job_id]["engine_chain"] = list(smart_chain)
+        if audio_url:
+            JOBS[job_id]["audio_url"] = audio_url
+            JOBS[job_id]["audio_duration"] = float(audio_duration or 0)
+            JOBS[job_id]["audio_itag"] = audio_itag
+        if title:
+            JOBS[job_id]["title"] = title
         _enqueue(job_id, _job_mode(provider, api_key))
         _sweep_jobs()
         return job_id
@@ -679,6 +716,41 @@ def _run(cmd, timeout=1800):
         timeout=timeout,
     )
     return proc.returncode, proc.stdout, proc.stderr
+
+
+def download_audio_direct(url, job_dir):
+    """Fetch a deciphered googlevideo stream URL (captured by the extension's
+    page world) straight from the CDN. No youtube.com page hit, so the bot
+    wall never applies: the URL is the one the user's browser is itself
+    streaming. Returns (filepath, title, duration); the title/duration come
+    from the job payload (the CDN does not serve metadata).
+    """
+    parsed = urllib.parse.urlsplit(url)
+    host = (parsed.hostname or "").lower()
+    if host != "googlevideo.com" and not host.endswith(".googlevideo.com"):
+        raise ValueError(f"non-googlevideo audio url refused: {host}")
+    proxies = {"http": PROXY, "https": PROXY} if PROXY else None
+    with requests.get(url, stream=True, timeout=(10, 180), proxies=proxies,
+                      allow_redirects=True) as resp:
+        resp.raise_for_status()
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if "webm" in ctype:
+            ext = ".webm"
+        elif "mp4" in ctype or "aac" in ctype:
+            ext = ".m4a"
+        else:
+            ext = ".bin"
+        path = os.path.join(job_dir, "audio-direct" + ext)
+        received = 0
+        with open(path, "wb") as fh:
+            for chunk in resp.iter_content(chunk_size=1 << 16):
+                if chunk:
+                    fh.write(chunk)
+                    received += len(chunk)
+    if received < 4096:  # an error page, not audio
+        os.unlink(path)
+        raise RuntimeError(f"browser lane returned {received} bytes")
+    return path, "", 0.0
 
 
 def download_audio(url, job_dir):
@@ -948,6 +1020,22 @@ def process_job(job_id):
             audio, title, duration = prefetched
             print(f"[asr] {job_id}: using the audio prefetched "
                   f"while the GPU was busy")
+        elif job.get("audio_url"):
+            # Browser lane: the extension captured a deciphered googlevideo
+            # stream URL. No youtube.com page hit — the bot wall never
+            # applies, and no cookie jar can go stale.
+            try:
+                audio, _t, _d = download_audio_direct(job["audio_url"], job_dir)
+                title = job.get("title") or ""
+                duration = float(job.get("audio_duration") or 0)
+                print(f"[asr] {job_id}: audio via browser lane "
+                      f"(itag={job.get('audio_itag')})")
+            except Exception as lane_error:  # noqa: BLE001
+                # The URL may have expired (they live ~6 h) — yt-dlp with
+                # the cookie jar is the fallback, never a hard failure here.
+                print(f"[asr] {job_id}: browser lane failed "
+                      f"({lane_error}) -> yt-dlp")
+                audio, title, duration = download_audio(job["url"], job_dir)
         else:
             audio, title, duration = download_audio(job["url"], job_dir)
         if store.is_cancelled(job_id):  # cancelled while the audio downloaded
