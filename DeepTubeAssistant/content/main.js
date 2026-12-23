@@ -1082,6 +1082,9 @@ window.DTA = window.DTA || {};
     // A resume the service no longer knows: re-submit as a fresh job
     // instead of leaving the page stuck on the "starting" message forever.
     let restartFresh = false;
+    // A resume that landed on an ERRORED job: drop the marker and submit
+    // fresh once in the same visit (old failures must not haunt a video).
+    let retryErrored = false;
     busy("asr", true, ctx);
     partialShownCount = 0; // a fresh operation shows every partial from now on
     DTA.panel.setStatus("subs", opts.jobId ? "恢复本地转写任务…" : "提交本地转写任务…");
@@ -1226,6 +1229,14 @@ window.DTA = window.DTA || {};
         const engine = lastAsrEngine || { failureLabel: "本地转写" };
         DTA.panel.setStatus("subs", `${engine.failureLabel}失败：${msg}`, true);
         if (!silent) DTA.toast(`${engine.failureLabel}失败：${msg}`);
+        // A RESUMED job that turned out to be errored is yesterday's news:
+        // the marker is dropped below and ONE fresh submission is made in
+        // this same visit. The retry itself carries no jobId, so it can
+        // never loop — its own failure is merely displayed. Without this,
+        // every video that errored during an outage stays broken forever:
+        // each reopen resumes the old marker, shows the old error, and
+        // today's working pipeline is never entered.
+        retryErrored = Boolean(opts.jobId) && jobFailed && !restart;
       }
     } finally {
       try {
@@ -1252,6 +1263,11 @@ window.DTA = window.DTA || {};
     } else if (restartFresh) {
       // The service forgot the resumed job — start over with a new id.
       DTA.panel.setStatus("subs", "转写任务已丢失 → 重新提交…");
+      await localAsr({ silent: true });
+    } else if (retryErrored) {
+      // The resumed job had FAILED (an outage-era marker): run today's
+      // pipeline on it instead of re-showing the old error forever.
+      DTA.panel.setStatus("subs", "上次转写失败 → 自动重新提交…");
       await localAsr({ silent: true });
     }
   }

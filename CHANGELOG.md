@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.13.1 - 2026-12-23
+
+- Videos that errored during an outage (the bot-wall era) self-heal on the next open: a resume that lands on an errored job drops the old marker and submits ONE fresh job in the same visit — the retry carries no jobId, so it can never loop. Previously each reopen just re-showed the old error forever.
+
 ## 0.13.0 - 2026-12-18
 
 - Browser lane: the extension captures the audio stream URL the page itself is playing (deciphered, po-token'd) and the service downloads it straight from the CDN — the "confirm you're not a bot" wall never applies and no cookie jar can go stale. yt-dlp stays the fallback; the captured URL is re-read per job and survives nothing being exported at all.

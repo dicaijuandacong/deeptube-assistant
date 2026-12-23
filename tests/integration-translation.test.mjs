@@ -1097,6 +1097,44 @@ describe('stale ASR markers from a dead session', () => {
     assert.ok(app.statusTexts().some((t) => t.includes('重新提交')),
       'the panel says the job is being re-submitted');
   });
+
+  it('a resume that lands on an ERRORED job re-submits fresh once (outage-era markers self-heal)', async () => {
+    // The bot-wall era left submitted markers of jobs that errored. On
+    // every reopen the old marker was resumed, the old error re-shown, and
+    // today's working pipeline never entered. The resume must drop the
+    // marker and start ONE fresh job in the same visit.
+    const storage = new Map();
+    storage.set('dta:vid0000000A', staleRecord({
+      kind: 'asr', jobId: 'erroredjob123', status: 'error',
+      submitted: true, ownerId: 'owner-1', updatedAt: Date.now(),
+    }));
+    const starts = [];
+    let resumes = 0;
+    const app = createContentScript({
+      noCaptions: true, storage,
+      cfg: { autoAsr: true, autoLoad: true },
+      asrStart: async (opts) => { starts.push(opts.jobId); return { outcome: 'missing' }; },
+      asrResume: async () => {
+        resumes += 1;
+        const err = new Error('云端转写失败：YouTube 拦截了本机下载（机器人墙）');
+        err.asrJobFailed = true; // the real controller throws this shape
+        throw err;
+      },
+    });
+    await waitForInit(app);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    assert.equal(resumes, 1, 'the old marker was resumed once');
+    assert.ok(app.statusTexts().some((t) => t.includes('失败')),
+      'the old failure is shown, not hidden');
+    assert.equal(starts.length, 1, 'a FRESH submission happened in the same visit');
+    assert.ok(!starts[0], 'the fresh job carries no legacy jobId');
+    assert.ok(app.statusTexts().some((t) => t.includes('自动重新提交')),
+      'the panel tells the user it re-submitted automatically');
+    // NOTE: the marker clear itself goes through setActiveJob(null, owner)
+    // with the owner the REAL controller returns (the harness stub answers
+    // null, so the record check would test the stub, not the product).
+  });
 });
 
 describe('automatic subtitle mode switches', () => {
