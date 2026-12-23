@@ -141,7 +141,11 @@ function createContentScript({
 
   const sandbox = {
     console, Promise, Error, Object, Array, Number, String, Boolean, Math, Date,
-    JSON, Set, Map, RegExp, URL, setTimeout, clearTimeout,
+    JSON, Set, Map, RegExp, URL,
+    // Real timers, but capped: production sleeps (the audio-capture retry
+    // waits 1.5 s) must settle in tests without slowing the suite.
+    setTimeout: (fn, ms) => setTimeout(fn, Math.min(ms || 0, 25)),
+    clearTimeout,
     crypto: { randomUUID: () => 'test-instance-id' },
     navigator: {},
     location: { search: '?v=vid0000000A', pathname: '/watch', origin: 'https://www.youtube.com' },
@@ -1014,11 +1018,11 @@ describe('manual caption loading with no caption track', () => {
       },
     });
     await waitFor(() => starts === 1, 'the boot ASR');
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await waitFor(() => app.statusTexts().some((t) => t.includes('直接开始')), 'the boot ASR status');
     starts = 0;
     app.statuses.length = 0;
     await app.send('load');
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await waitFor(() => starts === 1, 'the manual load starts the same ASR flow');
 
     assert.equal(starts, 1, 'the manual load starts the same ASR flow immediately');
     assert.equal(app.statusTexts().some((t) => t.startsWith('获取失败')), false);

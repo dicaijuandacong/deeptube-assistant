@@ -38,24 +38,30 @@
    * po-token'd googlevideo URLs. Hooking fetch/XHR keeps the newest of
    * them: the service can download that URL directly — no youtube.com
    * page hit, so the "confirm you're not a bot" wall never applies and
-   * no cookie jar can go stale. */
+   * no cookie jar can go stale.
+   *
+   * EVERY googlevideo itag is captured (video included) and the audio
+   * ones are picked at QUERY time from the live player response: a
+   * hardcoded itag table goes stale the moment YouTube ships new audio
+   * formats, and a missed itag silently kills the whole lane. */
   const AUDIO_ITAGS = {
     599: 31, 600: 35, 774: 5, 139: 48, 249: 51, 250: 71,
     171: 128, 140: 129, 251: 161,
   };
-  const media = new Map(); // audio itag -> latest full base URL
+  const media = new Map(); // itag (ANY) -> latest full base URL
   const noteMedia = (url) => {
     try {
       if (typeof url !== "string" || !url.includes("googlevideo.com/videoplayback")) return;
       const u = new URL(url, location.origin);
       const itag = Number(u.searchParams.get("itag") || 0);
-      if (!Object.prototype.hasOwnProperty.call(AUDIO_ITAGS, itag)) return;
+      if (!itag) return;
       // Keep the URL WITHOUT the segment range params: a plain GET of the
       // base URL returns the whole stream.
       u.searchParams.delete("range");
       u.searchParams.delete("rn");
       u.searchParams.delete("rbuf");
       media.set(itag, u.href);
+      if (media.size > 40) media.delete(media.keys().next().value);
     } catch (e) { /* not a parsable URL — ignore */ }
   };
 
@@ -196,16 +202,30 @@
     }),
     forceCapture: async ({ videoId }) => forceCapture(videoId),
     audioStream: async () => {
+      const pr = getPlayerResponse();
+      // The audio set comes from the LIVE player response (itags that are
+      // audio TODAY), plus the static table as a fallback when the player
+      // response is unavailable. Bitrates prefer the pr values too.
+      const bitrates = new Map();
+      for (const f of (pr?.streamingData?.adaptiveFormats || [])) {
+        if (String(f.mimeType || "").startsWith("audio/") && f.itag) {
+          bitrates.set(Number(f.itag), Number(f.bitrate) || 0);
+        }
+      }
+      const isAudio = (itag) =>
+        bitrates.has(itag) ||
+        Object.prototype.hasOwnProperty.call(AUDIO_ITAGS, itag);
+      const rate = (itag) => bitrates.get(itag) ?? AUDIO_ITAGS[itag] ?? 9999;
       // 1) Live-captured segment URLs — deciphered, po-token'd, the very
       //    ones the browser is streaming right now. Prefer the smallest
       //    bitrate (ASR resamples to 16 kHz mono anyway).
       let best = null;
       for (const [itag, url] of media) {
-        if (!best || (AUDIO_ITAGS[itag] || 999) < (AUDIO_ITAGS[best.itag] || 999)) {
+        if (!isAudio(itag)) continue;
+        if (!best || rate(itag) < rate(best.itag)) {
           best = { itag, url };
         }
       }
-      const pr = getPlayerResponse();
       if (best) {
         return {
           ok: true, url: best.url, itag: best.itag,
@@ -224,7 +244,11 @@
           durationSec: Number(pr?.videoDetails?.lengthSeconds || 0),
         };
       }
-      return { ok: false, reason: "no_media_yet" };
+      return {
+        ok: false, reason: "no_media_yet",
+        seenItags: [...media.keys()],       // diagnostics for the panel line
+        audioItags: [...bitrates.keys()],
+      };
     },
   };
 

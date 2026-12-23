@@ -1095,9 +1095,23 @@ window.DTA = window.DTA || {};
       // missing capture simply falls back to the yt-dlp lane.
       let stream = null;
       if (!opts.jobId) {
-        try {
-          stream = await DTA.rpc("audioStream", {}, 4000);
-        } catch (e) { /* no page world answer in time */ }
+        // Retry once: the video may just be starting when the auto flow
+        // fires — the player needs a moment before its first audio segment
+        // request lands in the page-world capture.
+        for (let attempt = 0; attempt < 2 && !stream?.ok; attempt += 1) {
+          try {
+            stream = await DTA.rpc("audioStream", {}, 4000);
+          } catch (e) { break; /* no page world answer in time */ }
+          if (!stream?.ok && attempt === 0) await new Promise((r) => setTimeout(r, 1500));
+        }
+        // Lane transparency: the sub line says which download lane this
+        // job takes — it doubles as the field diagnosis when the capture
+        // has nothing (seenItags shows what the page actually streamed).
+        DTA.panel.setVideoMeta(
+          state.info?.title || "",
+          stream?.ok
+            ? `已捕获音频流（itag=${stream.itag}）→ CDN 直下`
+            : `未捕获音频流${stream?.seenItags ? `（页面 itag: ${stream.seenItags.join(",") || "无"}）` : ""} → yt-dlp 通道`);
       }
       // The controller owns the remote job; the cache marker is written
       // through the per-operation adapter, so the Task 1 rules still apply.

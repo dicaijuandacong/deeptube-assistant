@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.2 - 2026-12-23
+
+- Audio itags are now derived from the LIVE player response instead of a hardcoded table — a new YouTube audio format can no longer silently kill the browser lane (every googlevideo itag is captured; audio ones are picked at query time).
+- The capture gets a second chance after 1.5 s: a just-started video often has not fetched its first audio segment when the auto flow submits.
+- Lane transparency: the panel's sub line says which download lane the job takes (itag=… → CDN direct, or the itags the page actually streamed when nothing was captured).
+
 ## 0.13.1 - 2026-12-23
 
 - Videos that errored during an outage (the bot-wall era) self-heal on the next open: a resume that lands on an errored job drops the old marker and submits ONE fresh job in the same visit — the retry carries no jobId, so it can never loop. Previously each reopen just re-showed the old error forever.
