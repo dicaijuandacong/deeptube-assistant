@@ -502,6 +502,9 @@ function createServiceWorker(reply) {
     },
   };
   sandbox.self = sandbox;
+  sandbox.addEventListener = () => {}; // the SW upgrade hooks
+  sandbox.skipWaiting = async () => {};
+  sandbox.clients = { claim: async () => {} };
   // A classic service worker has importScripts; the worker pulls its retry
   // library in that way. The sandbox loads the real file next to the worker.
   sandbox.importScripts = (...files) => {

@@ -69,6 +69,9 @@ function createServiceWorker(responder, { apiKey = 'test-key-placeholder' } = {}
     },
   };
   sandbox.self = sandbox;
+  sandbox.addEventListener = () => {}; // the SW upgrade hooks
+  sandbox.skipWaiting = async () => {};
+  sandbox.clients = { claim: async () => {} };
   sandbox.globalThis = sandbox;
   // The worker loads its library the way the browser does.
   sandbox.importScripts = (...files) => {

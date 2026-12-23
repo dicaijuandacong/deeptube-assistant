@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.3 - 2026-12-23
+
+- Added googlevideo.com to host_permissions (the webRequest capture could legally see nothing before — Chrome silently scoped the listener to permitted hosts) and skipWaiting + clients.claim at worker startup (the old service worker was stuck "waiting" behind the always-open YouTube tabs and never activated, so the running worker predated the browser-lane feature entirely while pages already ran the new code).
+
 ## 0.14.2 - 2026-12-23
 
 - Media requests issued inside YouTube's worker arrive with tabId -1 and were being dropped entirely. They are now attributed to the most recently active YouTube tab — the capture actually fills on a playing video (verified via the session-store probe).

@@ -11,6 +11,13 @@
  */
 "use strict";
 
+// Upgrade immediately: without skipWaiting a new worker waits for every
+// old client (any open YouTube tab) to close first, which on this machine
+// is effectively forever — the OLD service worker kept answering with
+// UNKNOWN_TYPE while pages already ran the new code.
+self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("activate", (event) => event.waitUntil(clients.claim()));
+
 importScripts('sw-lib.js');
 // The index rule has ONE home: the content script matches the model's
 // answer with it, and so does the worker. Two parsers would drift.

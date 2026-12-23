@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "DeepTube Assistant — AI 双语字幕与视频笔记",
-  "version": "0.14.2",
+  "version": "0.14.3",
   "description": "YouTube 双语字幕、点击跳转、AI 视频笔记。字幕本地获取，AI 走你自己的 OpenAI 兼容 API（默认 DeepSeek），无会员无订阅。",
   "minimum_chrome_version": "111",
   "permissions": [
@@ -10,6 +10,7 @@
   ],
   "host_permissions": [
     "*://www.youtube.com/*",
+    "*://*.googlevideo.com/*",
     "https://api.deepseek.com/*",
     "https://api.openai.com/*",
     "https://api.moonshot.cn/*",

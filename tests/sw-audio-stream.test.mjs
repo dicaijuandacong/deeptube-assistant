@@ -60,6 +60,9 @@ function loadSw() {
   };
   sandbox.self = sandbox;
   sandbox.globalThis = sandbox;
+  sandbox.addEventListener = () => {}; // the upgrade hooks register at startup
+  sandbox.skipWaiting = async () => {};
+  sandbox.clients = { claim: async () => {} };
   vm.createContext(sandbox);
   vm.runInContext(SW_SOURCE, sandbox, { filename: 'sw.js' });
 

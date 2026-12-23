@@ -85,6 +85,9 @@ function createServiceWorker(responder) {
   };
   sandbox.self = sandbox;
   sandbox.globalThis = sandbox;
+  sandbox.addEventListener = () => {}; // the SW upgrade hooks
+  sandbox.skipWaiting = async () => {};
+  sandbox.clients = { claim: async () => {} };
   sandbox.importScripts = (...files) => {
     for (const file of files) {
       const local = join(EXTENSION_DIR, file);
