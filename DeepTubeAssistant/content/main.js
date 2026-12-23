@@ -1094,6 +1094,7 @@ window.DTA = window.DTA || {};
       // wall never applies and no cookie jar can go stale. Best effort: a
       // missing capture simply falls back to the yt-dlp lane.
       let stream = null;
+      let streamLane = "page";
       if (!opts.jobId) {
         // Retry once: the video may just be starting when the auto flow
         // fires — the player needs a moment before its first audio segment
@@ -1103,6 +1104,28 @@ window.DTA = window.DTA || {};
             stream = await DTA.rpc("audioStream", {}, 4000);
           } catch (e) { break; /* no page world answer in time */ }
           if (!stream?.ok && attempt === 0) await new Promise((r) => setTimeout(r, 1500));
+        }
+        // Fallback lane: YouTube's media engine fetches segments inside a
+        // WORKER (invisible to the page), but chrome.webRequest sees it —
+        // the service worker holds every googlevideo URL of this tab. The
+        // page world already told us WHICH itags are audio today.
+        if (!stream?.ok) {
+          try {
+            const swAnswer = await DTA.bg({
+              type: "GET_AUDIO_STREAM",
+              payload: { audioItags: stream?.audioCandidates || stream?.audioItags || [] },
+            });
+            if (swAnswer?.ok) {
+              stream = { ok: true, url: swAnswer.url, itag: swAnswer.itag, durationSec: 0 };
+              streamLane = "sw";
+            } else {
+              // The SW lane also missed: fold its diagnosis into the panel
+              // line and the service log, so the failure is never silent.
+              if (!stream) stream = {};
+              stream.seenItags = stream.seenItags || swAnswer?.seenItags || [];
+              stream.reason = swAnswer?.reason || stream.reason || "";
+            }
+          } catch (e) { /* SW unreachable: stay on the yt-dlp lane */ }
         }
         // Lane transparency: the sub line says which download lane this
         // job takes — it doubles as the field diagnosis when the capture

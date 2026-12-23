@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.0 - 2026-12-23
+
+- The capture moves to the browser layer: YouTube fetches media segments inside a dedicated worker (MSE-in-Worker) that no page-world hook and no Performance API can see — chrome.webRequest in the service worker sees every request of the profile regardless of which global scope issued it. The page world now only decides WHICH itags are audio (from the live player response) and the service worker supplies the captured URL for them. Adds the `webRequest` permission (one approval prompt on update).
+
 ## 0.13.3 - 2026-12-23
 
 - Lane telemetry: a submit now carries why the audio capture failed (reason + the itags the page actually streamed), logged once at the service — a dead lane can never fail silently again.

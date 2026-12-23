@@ -21,6 +21,59 @@ const DEFAULTS = {
   model: "deepseek-flash",
 };
 
+/* ---------------- audio stream capture (webRequest) ----------------
+ * YouTube's media engine fetches audio segments inside a WORKER (MSE-in-
+ * Worker), invisible to page-world fetch/XHR hooks and to the Performance
+ * API. chrome.webRequest sees every request of the profile regardless of
+ * which global scope issued it — including workers. We keep the newest
+ * googlevideo URL per (tab, itag), stripped of the segment range params so
+ * a plain GET returns the whole stream. The content script picks an audio
+ * itag (from the live player response) and asks for its URL here. */
+const audioStreamMap = new Map(); // tabId -> Map(itag -> url)
+
+if (chrome.webRequest?.onBeforeRequest) {
+  chrome.webRequest.onBeforeRequest.addListener(
+    (details) => {
+      try {
+        if (!details.url.includes("googlevideo.com/videoplayback")) return;
+        const u = new URL(details.url);
+        const itag = Number(u.searchParams.get("itag") || 0);
+        if (!itag || details.tabId < 0) return;
+        u.searchParams.delete("range");
+        u.searchParams.delete("rn");
+        u.searchParams.delete("rbuf");
+        let perTab = audioStreamMap.get(details.tabId);
+        if (!perTab) {
+          perTab = new Map();
+          audioStreamMap.set(details.tabId, perTab);
+        }
+        perTab.set(itag, u.href);
+        if (perTab.size > 40) perTab.delete(perTab.keys().next().value);
+      } catch (e) { /* never break anything */ }
+    },
+    { urls: ["*://*.googlevideo.com/videoplayback*"] }
+  );
+  chrome.tabs.onRemoved.addListener((tabId) => audioStreamMap.delete(tabId));
+}
+
+/** The content script asks for the captured audio stream of its tab. */
+function handleGetAudioStream(payload, sender) {
+  const tabId = sender?.tab?.id;
+  if (typeof tabId !== "number") return { ok: false, reason: "no_tab" };
+  const perTab = audioStreamMap.get(tabId);
+  if (!perTab || !perTab.size) return { ok: false, reason: "no_capture" };
+  // The candidates come ordered by preference (smallest bitrate first,
+  // computed by the page world from the live player response).
+  const candidates = Array.isArray(payload?.audioItags) ? payload.audioItags : [];
+  for (const c of candidates) {
+    const itag = Number(c && (c.itag ?? c)) || 0;
+    if (itag && perTab.has(itag)) {
+      return { ok: true, url: perTab.get(itag), itag };
+    }
+  }
+  return { ok: false, reason: "no_audio_match", seenItags: [...perTab.keys()] };
+}
+
 const getCfg = async () => {
   const { cfg } = await chrome.storage.local.get("cfg");
   return { ...DEFAULTS, ...(cfg || {}) };
@@ -436,6 +489,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (msg.type === "ASR_START") return sendResponse(await handleAsrStart(msg.payload));
       if (msg.type === "ASR_STATUS") return sendResponse(await handleAsrStatus(msg.payload));
       if (msg.type === "ASR_CANCEL") return sendResponse(await handleAsrCancel(msg.payload));
+      if (msg.type === "GET_AUDIO_STREAM") return sendResponse(handleGetAudioStream(msg.payload, _sender));
       sendResponse({ ok: false, error: `UNKNOWN_TYPE_${msg.type}` });
     } catch (e) {
       sendResponse({ ok: false, error: `SW_CRASH: ${e.message}` });

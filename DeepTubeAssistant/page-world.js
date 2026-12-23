@@ -248,6 +248,12 @@
         ok: false, reason: "no_media_yet",
         seenItags: [...media.keys()],       // diagnostics for the panel line
         audioItags: [...bitrates.keys()],
+        // Ordered by bitrate (smallest first): the service worker matches
+        // these against its own webRequest capture of the worker's media
+        // requests, which the page world cannot see.
+        audioCandidates: [...bitrates.entries()]
+          .sort((a, b) => a[1] - b[1])
+          .map(([itag, bitrate]) => ({ itag, bitrate })),
       };
     },
   };
