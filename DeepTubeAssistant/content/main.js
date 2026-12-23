@@ -1113,6 +1113,15 @@ window.DTA = window.DTA || {};
             ? `已捕获音频流（itag=${stream.itag}）→ CDN 直下`
             : `未捕获音频流${stream?.seenItags ? `（页面 itag: ${stream.seenItags.join(",") || "无"}）` : ""} → yt-dlp 通道`);
       }
+      // Lane telemetry: when the capture failed, the page world tells us
+      // WHY (which itags the page actually streamed vs which are audio) —
+      // the service logs it, so a dead lane never fails silently again.
+      const debugCapture = !opts.jobId && !(stream && stream.ok)
+        ? (stream
+          ? `${stream.reason || ""}|seen:${(stream.seenItags || []).join(",")}` +
+            `|audio:${(stream.audioItags || []).join(",")}`
+          : "rpc-timeout")
+        : "";
       // The controller owns the remote job; the cache marker is written
       // through the per-operation adapter, so the Task 1 rules still apply.
       // A restart re-SUBMITS the same job id (the service adopts it and
@@ -1138,6 +1147,7 @@ window.DTA = window.DTA || {};
             title: ctx.title || state.info?.title || "",
             guard: () => contextCurrent(ctx),
             persist,
+            debugCapture,
             ...(stream && stream.ok ? {
               audioUrl: stream.url,
               audioDuration: stream.durationSec || 0,

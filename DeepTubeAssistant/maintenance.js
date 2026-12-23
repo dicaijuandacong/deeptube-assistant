@@ -8,13 +8,10 @@
  */
 (async () => {
   const out = document.getElementById('out');
-  // ?reloadExt=1 — unpacked extensions reload from disk, same as the
-  // chrome://extensions reload button, but reachable from a plain URL.
-  if (new URLSearchParams(location.search).get('reloadExt') === '1') {
-    out.textContent = '正在重载扩展…（本页会随之关闭）';
-    setTimeout(() => chrome.runtime.reload(), 300);
-    return;
-  }
+  // NOTE: a chrome.runtime.reload() self-reload used to live here. It was
+  // removed because current Chrome re-verifies unpacked extensions on
+  // every reload() and DISABLES them again — the self-reload made the
+  // extension vanish for the user. Reload through the extensions page.
   const apply = new URLSearchParams(location.search).get('apply') === '1';
   const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;');
 

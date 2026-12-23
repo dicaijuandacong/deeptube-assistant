@@ -383,6 +383,8 @@ async function handleAsrStart(payload) {
         audioDuration: Number(payload.audioDuration) || 0,
         audioItag: Number(payload.audioItag) || 0,
         title: String(payload.title || ""),
+        // Lane telemetry: why the capture failed, for the service log.
+        debugCapture: String(payload.debugCapture || ""),
       }),
     });
   } catch (e) {

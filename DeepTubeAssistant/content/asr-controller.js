@@ -220,6 +220,8 @@
           audioDuration: Number(options.audioDuration) || 0,
           audioItag: Number(options.audioItag) || 0,
           title: String(options.title || ""),
+          // Lane telemetry: why the capture failed, for the service log.
+          debugCapture: String(options.debugCapture || ""),
         },
       });
       pendingStart = submission.then((answer) =>

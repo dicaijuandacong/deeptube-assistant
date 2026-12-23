@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.13.3 - 2026-12-23
+
+- Lane telemetry: a submit now carries why the audio capture failed (reason + the itags the page actually streamed), logged once at the service — a dead lane can never fail silently again.
+- Removed the maintenance page's self-reload (?reloadExt=1): current Chrome re-verifies unpacked extensions on every reload() and disables them again, which is what kept making the extension vanish.
+
 ## 0.13.2 - 2026-12-23
 
 - Audio itags are now derived from the LIVE player response instead of a hardcoded table — a new YouTube audio format can no longer silently kill the browser lane (every googlevideo itag is captured; audio ones are picked at query time).

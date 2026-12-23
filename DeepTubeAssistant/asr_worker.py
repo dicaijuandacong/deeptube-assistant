@@ -413,7 +413,8 @@ def _sweep_jobs():
 
 
 def new_job(url, provider="", api_key="", model="", job_id=None, engines=None,
-            audio_url="", audio_duration=0.0, audio_itag=0, title=""):
+            audio_url="", audio_duration=0.0, audio_itag=0, title="",
+            debug_capture=""):
     """Register a job and persist its checkpoint.
 
     The API key stays in the in-memory payload only — the durable
@@ -503,6 +504,11 @@ def new_job(url, provider="", api_key="", model="", job_id=None, engines=None,
             JOBS[job_id]["audio_itag"] = audio_itag
         if title:
             JOBS[job_id]["title"] = title
+        if debug_capture:
+            JOBS[job_id]["debug_capture"] = debug_capture
+            # Lane telemetry: why the browser lane had nothing for this job —
+            # logged once at submit, never written into the user's record.
+            print(f"[asr] {job_id}: browser lane unavailable: {debug_capture}")
         _enqueue(job_id, _job_mode(provider, api_key))
         _sweep_jobs()
         return job_id

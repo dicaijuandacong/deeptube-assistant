@@ -236,5 +236,8 @@ class Handler(BaseHTTPRequestHandler):
             audio_duration=audio_duration,
             audio_itag=audio_itag,
             title=str(payload.get("title") or "").strip()[:300],
+            # lane telemetry: why the capture failed (logged, never stored
+            # to the user's record)
+            debug_capture=str(payload.get("debugCapture") or "").strip()[:300],
         )
         self._json({"ok": True, "jobId": job_id})
