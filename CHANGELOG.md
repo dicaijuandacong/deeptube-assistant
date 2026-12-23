@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.2 - 2026-12-23
+
+- Media requests issued inside YouTube's worker arrive with tabId -1 and were being dropped entirely. They are now attributed to the most recently active YouTube tab — the capture actually fills on a playing video (verified via the session-store probe).
+
 ## 0.14.1 - 2026-12-23
 
 - The webRequest capture now persists to chrome.storage.session (debounced per tab): the MV3 service worker dies after ~30 s idle and used to take every captured URL with it, so a video playing for a minute left nothing to answer with — the lane looked dead while the capture had actually worked minutes earlier.

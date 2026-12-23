@@ -37,6 +37,23 @@ const DEFAULTS = {
  * debounced to one write per tab per few seconds. */
 const audioStreamMap = new Map(); // tabId -> Map(itag -> url)
 const sessionKey = (tabId) => `dta-media:${tabId}`;
+// Requests issued inside YouTube's media worker often carry tabId -1 (no
+// owning tab). They still belong to the tab that is playing — for a single
+// video user that is simply the most recently active YouTube tab.
+let lastYouTubeTabId = -1;
+chrome.tabs?.onActivated.addListener(async (info) => {
+  try {
+    const tab = await chrome.tabs.get(info.tabId);
+    if (tab?.url?.includes("youtube.com/watch")) lastYouTubeTabId = info.tabId;
+  } catch (e) { /* tab gone */ }
+});
+chrome.webNavigation?.onCommitted.addListener((details) => {
+  if (details.tabId >= 0 && details.url?.includes("youtube.com/watch")) {
+    lastYouTubeTabId = details.tabId;
+  }
+});
+const captureTabOf = (details) =>
+  details.tabId >= 0 ? details.tabId : lastYouTubeTabId;
 const sessionWriteTimers = new Map(); // tabId -> pending write timer
 
 function persistTabCapture(tabId) {
@@ -61,18 +78,19 @@ if (chrome.webRequest?.onBeforeRequest) {
         if (!details.url.includes("googlevideo.com/videoplayback")) return;
         const u = new URL(details.url);
         const itag = Number(u.searchParams.get("itag") || 0);
-        if (!itag || details.tabId < 0) return;
+        const tabId = captureTabOf(details);
+        if (!itag || tabId < 0) return;
         u.searchParams.delete("range");
         u.searchParams.delete("rn");
         u.searchParams.delete("rbuf");
-        let perTab = audioStreamMap.get(details.tabId);
+        let perTab = audioStreamMap.get(tabId);
         if (!perTab) {
           perTab = new Map();
-          audioStreamMap.set(details.tabId, perTab);
+          audioStreamMap.set(tabId, perTab);
         }
         perTab.set(itag, u.href);
         if (perTab.size > 40) perTab.delete(perTab.keys().next().value);
-        persistTabCapture(details.tabId);
+        persistTabCapture(tabId);
       } catch (e) { /* never break anything */ }
     },
     { urls: ["*://*.googlevideo.com/videoplayback*"] }

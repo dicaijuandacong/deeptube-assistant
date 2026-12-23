@@ -48,8 +48,13 @@ function loadSw() {
           addListener: (fn) => { listeners.webRequest = fn; },
         },
       },
+      webNavigation: {
+        onCommitted: { addListener: (fn) => { listeners.navCommitted = fn; } },
+      },
       tabs: {
         onRemoved: { addListener: () => {} },
+        onActivated: { addListener: (fn) => { listeners.tabActivated = fn; } },
+        get: async (tabId) => ({ id: tabId, url: 'https://www.youtube.com/watch?v=vid0000000A' }),
       },
     },
   };
@@ -138,5 +143,28 @@ describe('sw audio stream capture', () => {
     const answer = await ask({ type: 'GET_AUDIO_STREAM', payload: { audioItags: [{ itag: 250, bitrate: 71000 }] } });
     assert.equal(answer.ok, true, 'the answer came from the session store, not memory');
     assert.equal(answer.itag, 250);
+  });
+
+  it('attributes WORKER-issued requests (tabId -1) to the active YouTube tab', async () => {
+    // The exact field scenario: YouTube's media worker fetches segments with
+    // tabId -1 — an early version dropped them all and the lane went blind.
+    const { listeners, ask } = loadSw();
+    // The user is on a YouTube watch tab:
+    listeners.tabActivated({ tabId: 42, windowId: 1 });
+    await new Promise((r) => setTimeout(r, 30));
+    // The media worker issues a request with tabId -1:
+    feed(listeners, -1, 'https://x.googlevideo.com/videoplayback?itag=250&range=0-99');
+    const answer = await ask(
+      { type: 'GET_AUDIO_STREAM', payload: { audioItags: [{ itag: 250, bitrate: 71000 }] } },
+      { tab: { id: 42 } });
+    assert.equal(answer.ok, true, 'a worker request was attributed to the YouTube tab');
+    assert.equal(answer.itag, 250);
+  });
+
+  it('drops worker requests when no YouTube tab was ever active', async () => {
+    const { listeners, ask } = loadSw();
+    feed(listeners, -1, 'https://x.googlevideo.com/videoplayback?itag=250&range=0-99');
+    const answer = await ask({ type: 'GET_AUDIO_STREAM', payload: { audioItags: [250] } });
+    assert.equal(answer.ok, false, 'no tab to attribute to, nothing captured');
   });
 });
