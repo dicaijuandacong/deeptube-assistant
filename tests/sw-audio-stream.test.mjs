@@ -17,6 +17,7 @@ const SW_SOURCE = readFileSync(
 /** sw.js loaded with the chrome surface stubbed; returns its hooks. */
 function loadSw() {
   const listeners = {};
+  const sessionStore = new Map();
   const sandbox = {
     console,
     URL,
@@ -34,6 +35,12 @@ function loadSw() {
         local: {
           get: async () => ({}),
           set: async () => {},
+        },
+        // The capture persists here so it survives service-worker sleep.
+        session: {
+          get: async (key) => (sessionStore.has(key) ? { [key]: sessionStore.get(key) } : {}),
+          set: async (obj) => { for (const [k, v] of Object.entries(obj)) sessionStore.set(k, v); },
+          remove: async (key) => sessionStore.delete(key),
         },
       },
       webRequest: {
@@ -54,7 +61,7 @@ function loadSw() {
   const ask = (msg, sender = { tab: { id: 42 } }) =>
     new Promise((resolve) => listeners.message(msg, sender, resolve));
 
-  return { listeners, ask };
+  return { listeners, ask, sessionStore };
 }
 
 /** Feed a media request through the capture. */
@@ -113,5 +120,23 @@ describe('sw audio stream capture', () => {
     feed(listeners, 42, 'https://x.googlevideo.com/videoplayback?foo=bar');
     const answer = await ask({ type: 'GET_AUDIO_STREAM', payload: { audioItags: [250] } });
     assert.equal(answer.ok, false);
+  });
+
+  it('persists captures to chrome.storage.session (survives SW sleep)', async () => {
+    const { listeners, sessionStore } = loadSw();
+    feed(listeners, 42, 'https://x.googlevideo.com/videoplayback?itag=250&range=0-99');
+    await new Promise((r) => setTimeout(r, 80)); // the persist write is debounced
+    const stored = sessionStore.get('dta-media:42');
+    assert.ok(stored, 'the capture was persisted for the tab');
+    assert.equal(stored[250].includes('range='), false, 'range params stripped before persisting');
+  });
+
+  it('resurrects the capture from the session store when memory is empty', async () => {
+    const { ask, sessionStore } = loadSw();
+    // A "previous SW generation" captured it; this SW's memory is cold.
+    sessionStore.set('dta-media:42', { 250: 'https://x.googlevideo.com/videoplayback?itag=250&pot=zz' });
+    const answer = await ask({ type: 'GET_AUDIO_STREAM', payload: { audioItags: [{ itag: 250, bitrate: 71000 }] } });
+    assert.equal(answer.ok, true, 'the answer came from the session store, not memory');
+    assert.equal(answer.itag, 250);
   });
 });

@@ -28,8 +28,31 @@ const DEFAULTS = {
  * which global scope issued it — including workers. We keep the newest
  * googlevideo URL per (tab, itag), stripped of the segment range params so
  * a plain GET returns the whole stream. The content script picks an audio
- * itag (from the live player response) and asks for its URL here. */
+ * itag (from the live player response) and asks for its URL here.
+ *
+ * The in-memory map alone is not enough: the MV3 service worker dies after
+ * ~30 s idle and takes the map with it, so a video playing for a minute
+ * leaves nothing to answer with. Every capture is ALSO persisted to
+ * chrome.storage.session (survives SW death, cleared on browser exit),
+ * debounced to one write per tab per few seconds. */
 const audioStreamMap = new Map(); // tabId -> Map(itag -> url)
+const sessionKey = (tabId) => `dta-media:${tabId}`;
+const sessionWriteTimers = new Map(); // tabId -> pending write timer
+
+function persistTabCapture(tabId) {
+  if (sessionWriteTimers.has(tabId)) return;
+  const timer = setTimeout(async () => {
+    sessionWriteTimers.delete(tabId);
+    try {
+      const perTab = audioStreamMap.get(tabId);
+      if (!perTab) return;
+      await chrome.storage.session.set({
+        [sessionKey(tabId)]: Object.fromEntries(perTab),
+      });
+    } catch (e) { /* storage full or gone: in-memory still works */ }
+  }, 2500);
+  sessionWriteTimers.set(tabId, timer);
+}
 
 if (chrome.webRequest?.onBeforeRequest) {
   chrome.webRequest.onBeforeRequest.addListener(
@@ -49,18 +72,33 @@ if (chrome.webRequest?.onBeforeRequest) {
         }
         perTab.set(itag, u.href);
         if (perTab.size > 40) perTab.delete(perTab.keys().next().value);
+        persistTabCapture(details.tabId);
       } catch (e) { /* never break anything */ }
     },
     { urls: ["*://*.googlevideo.com/videoplayback*"] }
   );
-  chrome.tabs.onRemoved.addListener((tabId) => audioStreamMap.delete(tabId));
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    audioStreamMap.delete(tabId);
+    chrome.storage.session.remove(sessionKey(tabId));
+  });
 }
 
 /** The content script asks for the captured audio stream of its tab. */
-function handleGetAudioStream(payload, sender) {
+async function handleGetAudioStream(payload, sender) {
   const tabId = sender?.tab?.id;
   if (typeof tabId !== "number") return { ok: false, reason: "no_tab" };
-  const perTab = audioStreamMap.get(tabId);
+  let perTab = audioStreamMap.get(tabId);
+  if (!perTab || !perTab.size) {
+    // The SW may have slept since the capture: resurrect from the session
+    // store before declaring the capture empty.
+    try {
+      const stored = (await chrome.storage.session.get(sessionKey(tabId)))[sessionKey(tabId)];
+      if (stored && typeof stored === "object") {
+        perTab = new Map(Object.entries(stored).map(([k, v]) => [Number(k), v]));
+        audioStreamMap.set(tabId, perTab);
+      }
+    } catch (e) { /* no session store either */ }
+  }
   if (!perTab || !perTab.size) return { ok: false, reason: "no_capture" };
   // The candidates come ordered by preference (smallest bitrate first,
   // computed by the page world from the live player response).

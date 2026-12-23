@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.1 - 2026-12-23
+
+- The webRequest capture now persists to chrome.storage.session (debounced per tab): the MV3 service worker dies after ~30 s idle and used to take every captured URL with it, so a video playing for a minute left nothing to answer with — the lane looked dead while the capture had actually worked minutes earlier.
+
 ## 0.14.0 - 2026-12-23
 
 - The capture moves to the browser layer: YouTube fetches media segments inside a dedicated worker (MSE-in-Worker) that no page-world hook and no Performance API can see — chrome.webRequest in the service worker sees every request of the profile regardless of which global scope issued it. The page world now only decides WHICH itags are audio (from the live player response) and the service worker supplies the captured URL for them. Adds the `webRequest` permission (one approval prompt on update).
